@@ -20,7 +20,11 @@ model Download {
   status   DownloadStatus
 
   totalBytes      BigInt?
+  estimatedBytes  BigInt?
   downloadedBytes BigInt  @default(0)
+  durationSeconds  Float?
+  processedSeconds Float   @default(0)
+  speed            Float?
 
   outputPath String?
   tempPath   String?

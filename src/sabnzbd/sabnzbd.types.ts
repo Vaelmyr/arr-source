@@ -1,3 +1,15 @@
+import { Transform, Type } from 'class-transformer';
+import {
+    IsInt,
+    IsNotEmpty,
+    IsObject,
+    IsOptional,
+    IsString,
+    Max,
+    MaxLength,
+    Min,
+} from 'class-validator';
+
 export enum SabnzbdApiMode {
     VERSION = 'version',
     GET_CONFIG = 'get_config',
@@ -96,8 +108,16 @@ export class SabnzbdGetConfigResponseDto {
 export class SabnzbdAddFileQueryDto extends SabnzbdBaseQueryDto {
     declare mode: SabnzbdApiMode.ADD_FILE;
 
+    @IsOptional()
+    @IsString()
+    @MaxLength(64)
     cat?: string;
-    priority: number;
+
+    @Type(() => Number)
+    @IsInt()
+    @Min(-100)
+    @Max(2)
+    priority: number = -100;
 }
 
 export class SabnzbdAddFileResponseDto {
@@ -127,6 +147,7 @@ export class SabnzbdQueueSlotDto {
     cat: string;
 
     timeleft: string;
+    timeelapsed: string;
     mb: string;
     mbleft: string;
     percentage: number;
@@ -134,6 +155,15 @@ export class SabnzbdQueueSlotDto {
 
 export class SabnzbdHistoryQueryDto extends SabnzbdBaseQueryDto {
     declare mode: SabnzbdApiMode.HISTORY;
+
+    name?: 'delete';
+    value?: string;
+    del_files?: string;
+    archive?: string;
+}
+
+export class SabnzbdHistoryDeleteResponseDto {
+    status: boolean;
 }
 
 export class SabnzbdHistoryResponseDto {
@@ -149,6 +179,8 @@ export class SabnzbdHistorySlotDto {
     nzb_name: string;
 
     cat: string;
+    category: string;
+
     status: SabnzbdDownloadStatus;
 
     bytes: number;
@@ -156,6 +188,33 @@ export class SabnzbdHistorySlotDto {
 
     fail_message: string;
     download_time: number;
+}
+
+export class SabnzbdDownloadRefDto {
+    @Transform(({ value }) =>
+        typeof value === 'string' ? value.trim() : value,
+    )
+    @IsString()
+    @IsNotEmpty()
+    providerId: string;
+
+    @Transform(({ value }) =>
+        typeof value === 'string' ? value.trim() : value,
+    )
+    @IsString()
+    @IsNotEmpty()
+    itemId: string;
+
+    @Transform(({ value }) =>
+        typeof value === 'string' ? value.trim() : value,
+    )
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(500)
+    title: string;
+
+    @IsObject()
+    data: Record<string, unknown>;
 }
 
 export class SabnzbdUploadedFileXmlObject {

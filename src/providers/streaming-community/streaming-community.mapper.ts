@@ -107,20 +107,17 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                 ),
                 forMember(
                     (d) => d.downloadRef,
-                    mapFrom(
-                        (s) =>
-                            ({
-                                providerId: 'streaming-community',
-                                itemId: `${s.id}:${s.quality}`,
+                    mapFrom((s) => ({
+                        providerId: 'streaming-community',
+                        itemId: `${s.id}:${s.quality}`,
 
-                                data: {
-                                    type: 'episode',
-                                    id: s.id,
-                                    episodeNumber: s.episodeNumber,
-                                    quality: s.quality,
-                                },
-                            }) as StreamingCommunityDownloadRefDto,
-                    ),
+                        data: {
+                            type: 'episode',
+                            titleId: s.titleId,
+                            episodeId: s.episodeId,
+                            quality: s.quality,
+                        },
+                    })),
                 ),
             );
         };

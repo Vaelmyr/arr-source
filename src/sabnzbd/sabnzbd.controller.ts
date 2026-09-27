@@ -5,21 +5,28 @@ import {
     Post,
     Query,
     UploadedFile,
+    UseGuards,
     UseInterceptors,
+    UsePipes,
 } from '@nestjs/common';
 import {
     SabnzbdAddFileResponseDto,
     SabnzbdApiMode,
     SabnzbdGetConfigResponseDto,
     SabnzbdHistoryResponseDto,
+    SabnzbdHistoryDeleteResponseDto,
     SabnzbdQueueResponseDto,
     SabnzbdVersionResponseDto,
     type SabnzbdApiQuery,
 } from './sabnzbd.types.js';
 import { SabnzbdService } from './sabnzbd.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
+import { SabnzbdApiGuard } from './sabnzbd-api.guard.js';
+import { SabnzbdQueryPipe } from './sabnzbd-query.pipe.js';
 
 @Controller('sabnzbd')
+@UseGuards(SabnzbdApiGuard)
+@UsePipes(SabnzbdQueryPipe)
 export class SabnzbdController {
     private readonly logger = new Logger(SabnzbdController.name);
 
@@ -37,6 +44,7 @@ export class SabnzbdController {
         | SabnzbdGetConfigResponseDto
         | SabnzbdQueueResponseDto
         | SabnzbdHistoryResponseDto
+        | SabnzbdHistoryDeleteResponseDto
     > {
         this.logger.debug(`Received GET API request: ${JSON.stringify(query)}`);
 
@@ -48,6 +56,15 @@ export class SabnzbdController {
             case SabnzbdApiMode.QUEUE:
                 return this.sabnzbdService.queue();
             case SabnzbdApiMode.HISTORY:
+                if (query.name === 'delete') {
+                    return this.sabnzbdService.deleteHistory(query);
+                } else if (query.name) {
+                    this.logger.warn(
+                        `Unsupported history action: ${query.name}. Returning empty response.`,
+                    );
+                    return {} as any;
+                }
+
                 return this.sabnzbdService.history();
             default:
                 this.logger.warn(
@@ -63,10 +80,12 @@ export class SabnzbdController {
      * @see https://sabnzbd.org/wiki/configuration/5.1/api
      */
     @Post('api')
-    @UseInterceptors(FileInterceptor('name'))
+    @UseInterceptors(
+        FileInterceptor('name', { limits: { fileSize: 1_048_576 } }),
+    )
     async handlePostApi(
         @Query() query: SabnzbdApiQuery,
-        @UploadedFile() file: Express.Multer.File,
+        @UploadedFile() file?: Express.Multer.File,
     ): Promise<SabnzbdAddFileResponseDto> {
         this.logger.debug(
             `Received POST API request: ${JSON.stringify(query)}`,

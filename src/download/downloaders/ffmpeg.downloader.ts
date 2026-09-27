@@ -6,7 +6,10 @@ import {
     DownloadResultDto,
 } from '../download.types.js';
 import { stat } from 'fs/promises';
-import { spawn } from 'child_process';
+import { execFile, spawn } from 'child_process';
+import { promisify } from 'node:util';
+
+const execFileAsync = promisify(execFile);
 
 @Injectable()
 export class FfmpegDownloader {
@@ -15,7 +18,7 @@ export class FfmpegDownloader {
     /**
      * Start a download of the given HLS stream using ffmpeg.
      */
-    async download(
+    public async download(
         source: HlsStreamDto,
         options: DownloadOptionsDto,
     ): Promise<DownloadResultDto> {
@@ -33,6 +36,47 @@ export class FfmpegDownloader {
     }
 
     /**
+     * Probe the duration of the given HLS stream using ffprobe.
+     */
+    public async probeDuration(
+        source: HlsStreamDto,
+    ): Promise<number | undefined> {
+        const args = ['-v', 'error'];
+
+        if (source.userAgent) {
+            args.push('-user_agent', source.userAgent);
+        }
+
+        if (source.referer) {
+            args.push('-referer', source.referer);
+        }
+
+        args.push(
+            '-show_entries',
+            'format=duration',
+            '-of',
+            'default=noprint_wrappers=1:nokey=1',
+            source.url,
+        );
+
+        try {
+            const { stdout } = await execFileAsync('ffprobe', args, {
+                timeout: 15_000,
+                maxBuffer: 64_000,
+            });
+
+            const durationSeconds = Number(stdout.trim());
+
+            return Number.isFinite(durationSeconds) && durationSeconds > 0
+                ? durationSeconds
+                : undefined;
+        } catch {
+            this.logger.warn('Could not determine HLS stream duration');
+            return undefined;
+        }
+    }
+
+    /**
      * Spawn a child process to run ffmpeg with the given arguments and report progress.
      */
     private execute(
@@ -44,6 +88,7 @@ export class FfmpegDownloader {
                 stdio: ['ignore', 'pipe', 'pipe'],
             });
 
+            const progressState = new Map<string, string>();
             let progressBuffer = '';
             let stderr = '';
 
@@ -57,7 +102,11 @@ export class FfmpegDownloader {
                 progressBuffer = lines.pop() ?? '';
 
                 for (const line of lines) {
-                    this.handleProgressLine(line.trim(), onProgress);
+                    this.handleProgressLine(
+                        line.trim(),
+                        progressState,
+                        onProgress,
+                    );
                 }
             });
 
@@ -92,10 +141,9 @@ export class FfmpegDownloader {
 
     private handleProgressLine(
         line: string,
+        progressState: Map<string, string>,
         onProgress?: (progress: DownloadProgressDto) => void,
     ): void {
-        const progressState = new Map<string, string>();
-
         if (!line) {
             return;
         }
@@ -114,7 +162,10 @@ export class FfmpegDownloader {
             return;
         }
 
-        const totalSize = BigInt(progressState.get('total_size') ?? '0');
+        const rawTotalSize = progressState.get('total_size') ?? '0';
+        const totalSize = /^\d+$/.test(rawTotalSize)
+            ? BigInt(rawTotalSize)
+            : 0n;
         const outTimeUs = Number(progressState.get('out_time_us') ?? '0');
         const rawSpeed = progressState.get('speed');
 
@@ -129,6 +180,8 @@ export class FfmpegDownloader {
                 : 0,
             speed: Number.isFinite(speed) ? speed : undefined,
         });
+
+        progressState.clear();
     }
 
     private buildArgs(source: HlsStreamDto, outputPath: string): string[] {
@@ -148,16 +201,16 @@ export class FfmpegDownloader {
         ];
 
         // Input 0: main HLS stream
-        this.addHlsInput(args, source.url);
+        this.addHlsInput(args, source.url, source);
 
         // Input 1..N: external audio streams
         for (const audio of source.audioTracks ?? []) {
-            this.addHlsInput(args, audio.url);
+            this.addHlsInput(args, audio.url, source);
         }
 
         // Remaining inputs: subtitles
         for (const subtitle of source.subtitleTracks ?? []) {
-            this.addHlsInput(args, subtitle.url);
+            this.addHlsInput(args, subtitle.url, source);
         }
 
         args.push('-map', '0:v:0');
@@ -200,7 +253,19 @@ export class FfmpegDownloader {
         return args;
     }
 
-    private addHlsInput(args: string[], url: string): void {
+    private addHlsInput(
+        args: string[],
+        url: string,
+        source: HlsStreamDto,
+    ): void {
+        if (source.userAgent) {
+            args.push('-user_agent', source.userAgent);
+        }
+
+        if (source.referer) {
+            args.push('-referer', source.referer);
+        }
+
         args.push(
             '-http_persistent',
             '1',

@@ -42,6 +42,8 @@ export abstract class BaseProvider {
         downloadRef: ProviderBaseDownloadRefDto['data'],
     ): Promise<HlsStreamDto | undefined>;
 
+    public abstract validateDownloadRef(data: unknown): boolean;
+
     /**
      * Check if the provider supports the given categories.
      *

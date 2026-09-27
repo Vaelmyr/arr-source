@@ -37,13 +37,14 @@
     "acorn-walk": "^8.3.5",
     "axios": "^1.20.0",
     "cheerio": "^1.2.0",
+    "class-transformer": "^0.5.1",
+    "class-validator": "^0.15.1",
     "es-toolkit": "^1.52.0",
     "html-entities": "^2.6.0",
     "m3u8-parser": "^7.2.0",
     "reflect-metadata": "^0.2.2",
     "rxjs": "^7.8.1",
-    "xmlbuilder2": "^4.0.3",
-    "zod": "^4.5.4"
+    "xmlbuilder2": "^4.0.3"
   },
   "devDependencies": {
     "@nestjs/cli": "^12.0.0",

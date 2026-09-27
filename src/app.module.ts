@@ -4,7 +4,7 @@ import { AutomapperModule } from '@automapper/nestjs';
 import { EventEmitterModule } from '@nestjs/event-emitter';
 import { classes } from '@automapper/classes';
 import { NewznabModule } from './newznab/newznab.module.js';
-import { envSchema, validateEnv } from './config/configuration.js';
+import { configuration, validateEnv } from './config/configuration.js';
 import { SearchModule } from './search/search.module.js';
 import { ProvidersModule } from './providers/providers.module.js';
 import { SabnzbdModule } from './sabnzbd/sabnzbd.module.js';
@@ -13,7 +13,7 @@ import { DownloadModule } from './download/download.module.js';
 @Module({
     imports: [
         ConfigModule.forRoot({
-            validationSchema: envSchema,
+            load: [configuration],
             expandVariables: true,
             validate: validateEnv,
             cache: true,

@@ -1,5 +1,7 @@
 export class HlsStreamDto {
     url: string;
+    userAgent?: string;
+    referer?: string;
 
     width?: number;
     height?: number;

@@ -146,6 +146,9 @@ export class VixcloudExtractor {
             return {
                 url: new URL(playlist.uri, playlistUrl).toString(),
 
+                userAgent: 'Mozilla/5.0',
+                referer: `${this.BASE_URL}/`,
+
                 width: resolution?.width,
                 height: resolution?.height,
                 quality: resolution ? `${resolution.height}p` : undefined,

@@ -8,10 +8,14 @@ import {
     StreamingCommunityMediaDto,
     StreamingCommunityReleaseDto,
     StreamingCommunityDownloadRefDto,
+    StreamingCommunitySeasonDto,
+    StreamingCommunityDownloadRefDataDto,
 } from './streaming-community.types.js';
 import type { SearchRequestDto } from '../../search/search.types.js';
 import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.js';
 import { HlsStreamDto } from '../../extractors/extractors.types.js';
+import { plainToInstance } from 'class-transformer';
+import { validateSync } from 'class-validator';
 
 @Injectable()
 export class StreamingCommunityProvider extends BaseProvider {
@@ -56,18 +60,30 @@ export class StreamingCommunityProvider extends BaseProvider {
             `Found ${media.length} matching media on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
         );
 
-        if (!media) {
-            return [];
-        }
-
         const releases: StreamingCommunityReleaseDto[] = [];
 
         for (const item of media) {
             if (item.type === 'tv' && request.seasonNumber !== undefined) {
-                const season = await this.client.getSeason(
-                    item.id,
-                    request.seasonNumber,
-                );
+                let season: StreamingCommunitySeasonDto;
+
+                try {
+                    season = await this.client.getSeason(
+                        item.id,
+                        request.seasonNumber,
+                    );
+                } catch (error) {
+                    this.logger.warn(
+                        `Could not fetch season ${request.seasonNumber} for ${item.canonicalTitle}: ${String(error)}`,
+                    );
+                    continue;
+                }
+
+                if (!season || !Array.isArray(season.episodes)) {
+                    this.logger.warn(
+                        `Invalid season response for ${item.canonicalTitle}, season ${request.seasonNumber}`,
+                    );
+                    continue;
+                }
 
                 this.logger.debug(
                     `Fetched season details for TV Show=${item.canonicalTitle}, Season=${season.number}`,
@@ -89,64 +105,81 @@ export class StreamingCommunityProvider extends BaseProvider {
                     this.logger.warn(
                         `No episodes found for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${request.episodeNumber}`,
                     );
-
-                    return [];
+                    continue;
                 }
 
                 for (const episode of episodesToFetch) {
-                    const streamingServer =
-                        await this.client.getEpisodeVideoServer(
-                            item.id,
-                            episode.number,
+                    try {
+                        const streamingServer =
+                            await this.client.getEpisodeVideoServer(
+                                item.id,
+                                episode.id,
+                            );
+
+                        this.logger.debug(
+                            `Fetched streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
+                            streamingServer,
                         );
 
-                    this.logger.debug(
-                        `Fetched streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                        streamingServer,
-                    );
+                        if (
+                            !this.vixcloudExtractor.canHandle(streamingServer)
+                        ) {
+                            this.logger.error(
+                                `Unsupported streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}: ${streamingServer}`,
+                            );
+                            continue;
+                        }
 
-                    if (!this.vixcloudExtractor.canHandle(streamingServer)) {
-                        this.logger.error(
-                            `Unsupported streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}: ${streamingServer}`,
+                        const hlsStreams =
+                            await this.vixcloudExtractor.extract(
+                                streamingServer,
+                            );
+
+                        this.logger.debug(
+                            `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
+                            JSON.stringify(hlsStreams, null, 2),
                         );
-                        return [];
-                    }
 
-                    const hlsStreams =
-                        await this.vixcloudExtractor.extract(streamingServer);
-
-                    this.logger.debug(
-                        `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                        JSON.stringify(hlsStreams, null, 2),
-                    );
-
-                    for (const stream of hlsStreams) {
-                        releases.push({
-                            type: 'episode',
-
-                            id: `${item.id}:${season.id}:${episode.id}`,
-
-                            mediaTitle: item.canonicalTitle,
-                            episodeTitle:
-                                episode.name ??
-                                `${season.name}.S${String(season.number).padEnd(2, '0')}E${String(episode.number).padEnd(2, '0')}`,
-
-                            seasonNumber: season.number,
-                            episodeNumber: episode.number,
-
-                            quality: stream.quality,
-
-                            publishedAt: new Date(
+                        for (const stream of hlsStreams) {
+                            const publishedAt = new Date(
                                 episode.uploaded_at ??
                                     episode.updated_at ??
                                     episode.created_at ??
                                     Date.now(),
-                            ),
+                            );
 
-                            streamUrl: stream.url,
-                            audioTracks: stream.audioTracks,
-                            subtitleTracks: stream.subtitleTracks,
-                        });
+                            releases.push({
+                                type: 'episode',
+
+                                id: `${item.id}:${season.id}:${episode.id}`,
+                                titleId: item.id,
+                                episodeId: episode.id,
+
+                                mediaTitle: item.canonicalTitle,
+                                episodeTitle:
+                                    episode.name ??
+                                    `${season.name}.S${String(season.number).padEnd(2, '0')}E${String(episode.number).padEnd(2, '0')}`,
+
+                                seasonNumber: season.number,
+                                episodeNumber: episode.number,
+
+                                quality: stream.quality,
+
+                                publishedAt: Number.isFinite(
+                                    publishedAt.getTime(),
+                                )
+                                    ? publishedAt
+                                    : new Date(),
+
+                                streamUrl: stream.url,
+                                audioTracks: stream.audioTracks,
+                                subtitleTracks: stream.subtitleTracks,
+                            });
+                        }
+                    } catch (error) {
+                        this.logger.warn(
+                            `Could not fetch episode ${episode.number} for ${item.canonicalTitle}: ${String(error)}`,
+                        );
                     }
                 }
             } else if (item.type === 'movie') {
@@ -176,26 +209,39 @@ export class StreamingCommunityProvider extends BaseProvider {
     /**
      * Resolve a download reference to an actual HLS stream URL.
      */
+    public validateDownloadRef(data: StreamingCommunityDownloadRefDataDto) {
+        if (!data || typeof data !== 'object' || Array.isArray(data)) {
+            return false;
+        }
+
+        const downloadRef = plainToInstance(
+            StreamingCommunityDownloadRefDataDto,
+            data,
+        );
+
+        return validateSync(downloadRef, { whitelist: true }).length === 0;
+    }
+
     public async resolveDownload(
-        downloadRef: StreamingCommunityDownloadRefDto['data'],
+        downloadRefData: StreamingCommunityDownloadRefDataDto,
     ): Promise<HlsStreamDto | undefined> {
         this.logger.debug(
-            `Resolving download for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)}`,
+            `Resolving download for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
         );
 
         const streamingServer = await this.client.getEpisodeVideoServer(
-            downloadRef.id,
-            downloadRef.episodeNumber,
+            downloadRefData.titleId,
+            downloadRefData.episodeId,
         );
 
         this.logger.debug(
-            `Fetched streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)}`,
+            `Fetched streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
             streamingServer,
         );
 
         if (!this.vixcloudExtractor.canHandle(streamingServer)) {
             this.logger.error(
-                `Unsupported streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)}: ${streamingServer}`,
+                `Unsupported streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}: ${streamingServer}`,
             );
             return;
         }
@@ -204,23 +250,23 @@ export class StreamingCommunityProvider extends BaseProvider {
             await this.vixcloudExtractor.extract(streamingServer);
 
         this.logger.debug(
-            `Extracted HLS streams for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)}`,
+            `Extracted HLS streams for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
             JSON.stringify(hlsStreams, null, 2),
         );
 
         const matchingStream = hlsStreams.find(
-            (stream) => stream.quality === downloadRef.quality,
+            (stream) => stream.quality === downloadRefData.quality,
         );
 
         if (!matchingStream) {
             this.logger.error(
-                `No matching HLS stream found for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)} and Quality=${downloadRef.quality}`,
+                `No matching HLS stream found for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)} and Quality=${downloadRefData.quality}`,
             );
             return;
         }
 
         this.logger.debug(
-            `Found matching HLS stream for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRef)} and Quality=${downloadRef.quality}`,
+            `Found matching HLS stream for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)} and Quality=${downloadRefData.quality}`,
             JSON.stringify(matchingStream, null, 2),
         );
 

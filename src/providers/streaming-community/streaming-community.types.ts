@@ -1,5 +1,14 @@
 import { HlsStreamAudioTrackDto } from '../../extractors/extractors.types.js';
 import { ProviderBaseDownloadRefDto } from '../providers.types.js';
+import {
+    Equals,
+    IsInt,
+    IsNotEmpty,
+    IsString,
+    Max,
+    Min,
+    ValidateIf,
+} from 'class-validator';
 
 export enum StreamingCommunityLocale {
     IT = 'it',
@@ -55,6 +64,8 @@ export class StreamingCommunityReleaseDto {
     type: 'movie' | 'episode';
 
     id: string;
+    titleId: string;
+    episodeId: number;
 
     mediaTitle: string;
     episodeTitle?: string;
@@ -77,15 +88,27 @@ export class StreamingCommunityPageJsonDto {
     };
 }
 
+export class StreamingCommunityDownloadRefDataDto {
+    @Equals('episode')
+    type: 'episode';
+
+    @IsString()
+    @IsNotEmpty()
+    titleId: string;
+
+    @IsInt()
+    @Min(1)
+    @Max(Number.MAX_SAFE_INTEGER)
+    episodeId: number;
+
+    @ValidateIf((object, value) => value !== undefined)
+    @IsString()
+    quality?: string;
+}
+
 export class StreamingCommunityDownloadRefDto implements ProviderBaseDownloadRefDto {
     providerId: 'streaming-community';
     itemId: string;
 
-    data: {
-        type: 'episode';
-        id: string;
-        episodeNumber: number | string;
-        quality?: string;
-        language?: StreamingCommunityLocale;
-    };
+    data: StreamingCommunityDownloadRefDataDto;
 }

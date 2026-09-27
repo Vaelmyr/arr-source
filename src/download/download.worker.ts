@@ -5,6 +5,8 @@ import { ProvidersRegistry } from '../providers/providers.registry.js';
 import { DownloadEvent } from './download.types.js';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FfmpegDownloader } from './downloaders/ffmpeg.downloader.js';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 
 @Injectable()
 export class DownloadWorker {
@@ -21,18 +23,22 @@ export class DownloadWorker {
      * Run a download by claiming it, resolving the source, and downloading it using ffmpeg.
      */
     public async run(downloadId: string): Promise<void> {
-        const download = await this.claim(downloadId);
-
-        if (!download) {
-            this.logger.warn(
-                `Download with ID '${downloadId}' could not be claimed. It may have already been claimed or does not exist.`,
-            );
-            return;
-        }
+        let claimedDownloadId: string | undefined;
+        let tempPath: string | undefined;
+        let isCompleted = false;
 
         try {
-            const provider = this.providersRegistry.get(download.providerId);
+            const download = await this.claim(downloadId);
+            if (!download) {
+                throw new Error(
+                    `Download with ID '${downloadId}' could not be claimed. It may have already been claimed or does not exist.`,
+                );
+            }
 
+            claimedDownloadId = download.id;
+            tempPath = download.tempPath ?? undefined;
+
+            const provider = this.providersRegistry.get(download.providerId);
             if (!provider) {
                 throw new Error(
                     `Provider with ID '${download.providerId}' not found for Download ID '${downloadId}'.`,
@@ -40,36 +46,112 @@ export class DownloadWorker {
             }
 
             const source = await provider.resolveDownload(download.downloadRef);
-
             if (!source) {
                 throw new Error(
                     `Failed to resolve download for Download ID '${downloadId}' using Provider ID '${download.providerId}'.`,
                 );
             }
 
+            if (!download.tempPath || !download.outputPath) {
+                throw new Error(
+                    `Missing output paths for Download ID '${downloadId}'.`,
+                );
+            }
+
+            const durationSeconds =
+                await this.ffmpegDownloader.probeDuration(source);
+
+            const initialEstimatedBytes =
+                durationSeconds !== undefined &&
+                source.bandwidth !== undefined &&
+                Number.isFinite(source.bandwidth) &&
+                source.bandwidth > 0
+                    ? BigInt(
+                          Math.ceil((durationSeconds * source.bandwidth) / 8),
+                      )
+                    : null;
+
+            if (durationSeconds !== undefined) {
+                await this.prisma.download.update({
+                    where: { id: download.id },
+                    data: {
+                        durationSeconds,
+                        estimatedBytes: initialEstimatedBytes,
+                    },
+                });
+            }
+
+            await mkdir(dirname(download.tempPath), { recursive: true });
+
+            let progressUpdate = Promise.resolve();
+            let lastProgressUpdate = 0;
+            let processedSeconds = 0;
+
             const result = await this.ffmpegDownloader.download(source, {
-                outputPath: download.tempPath!,
+                outputPath: download.tempPath,
                 onProgress: (progress) => {
+                    processedSeconds = Math.max(
+                        processedSeconds,
+                        progress.outTimeSeconds,
+                    );
+
                     this.logger.debug(
                         `Download ${download.id}: ${progress.outputBytes} bytes`,
                     );
+
+                    const now = Date.now();
+                    if (now - lastProgressUpdate >= 3_000) {
+                        lastProgressUpdate = now;
+                        const currentProcessedSeconds = processedSeconds;
+                        const estimatedBytes = this.estimateTotalBytes(
+                            durationSeconds,
+                            currentProcessedSeconds,
+                            progress.outputBytes,
+                        );
+
+                        progressUpdate = progressUpdate
+                            .then(async () => {
+                                await this.prisma.download.update({
+                                    where: { id: download.id },
+                                    data: {
+                                        downloadedBytes: progress.outputBytes,
+                                        processedSeconds:
+                                            currentProcessedSeconds,
+                                        speed: progress.speed ?? null,
+                                        estimatedBytes,
+                                    },
+                                });
+                            })
+                            .catch((error: unknown) => {
+                                this.logger.warn(
+                                    `Could not save progress for Download ID '${downloadId}': ${String(error)}`,
+                                );
+                            });
+                    }
                 },
             });
+
+            await progressUpdate;
+
+            await mkdir(dirname(download.outputPath), { recursive: true });
+            await rename(result.outputPath, download.outputPath);
 
             await this.prisma.download.update({
                 where: { id: download.id },
                 data: {
                     status: DownloadStatus.COMPLETED,
-                    outputPath: result.outputPath,
+                    outputPath: download.outputPath,
                     totalBytes: result.totalBytes,
+                    estimatedBytes: null,
+                    downloadedBytes: result.totalBytes,
+                    processedSeconds: durationSeconds ?? processedSeconds,
+                    speed: null,
                     completedAt: new Date(),
                     error: null,
                 },
             });
 
-            this.eventEmitter.emit(DownloadEvent.COMPLETED, {
-                downloadId: download.id,
-            });
+            isCompleted = true;
         } catch (error) {
             const message =
                 error instanceof Error ? error.message : String(error);
@@ -79,19 +161,38 @@ export class DownloadWorker {
                 error instanceof Error ? error.stack : undefined,
             );
 
-            await this.prisma.download.update({
-                where: { id: download.id },
-                data: {
-                    status: DownloadStatus.FAILED,
-                    completedAt: new Date(),
-                    error: message,
-                },
-            });
+            if (tempPath) {
+                try {
+                    await rm(tempPath, { force: true });
+                } catch (cleanupError) {
+                    this.logger.warn(
+                        `Could not remove temporary file for Download ID '${downloadId}': ${String(cleanupError)}`,
+                    );
+                }
+            }
 
-            this.eventEmitter.emit(DownloadEvent.FAILED, {
-                downloadId: download.id,
-            });
+            if (claimedDownloadId) {
+                try {
+                    await this.prisma.download.update({
+                        where: { id: claimedDownloadId },
+                        data: {
+                            status: DownloadStatus.FAILED,
+                            completedAt: new Date(),
+                            error: message,
+                        },
+                    });
+                } catch (updateError) {
+                    this.logger.error(
+                        `Could not mark download '${downloadId}' as failed: ${String(updateError)}`,
+                    );
+                }
+            }
         }
+
+        this.eventEmitter.emit(
+            isCompleted ? DownloadEvent.COMPLETED : DownloadEvent.FAILED,
+            { downloadId },
+        );
     }
 
     private async claim(downloadId: string) {
@@ -105,6 +206,11 @@ export class DownloadWorker {
                 startedAt: new Date(),
                 completedAt: null,
                 error: null,
+                downloadedBytes: 0n,
+                estimatedBytes: null,
+                durationSeconds: null,
+                processedSeconds: 0,
+                speed: null,
             },
         });
 
@@ -115,5 +221,30 @@ export class DownloadWorker {
         return this.prisma.download.findUniqueOrThrow({
             where: { id: downloadId },
         });
+    }
+
+    private estimateTotalBytes(
+        durationSeconds: number | undefined,
+        processedSeconds: number,
+        downloadedBytes: bigint,
+    ): bigint | undefined {
+        if (
+            durationSeconds === undefined ||
+            processedSeconds < 30 ||
+            downloadedBytes <= 0n
+        ) {
+            return undefined;
+        }
+
+        if (downloadedBytes > BigInt(Number.MAX_SAFE_INTEGER)) {
+            return downloadedBytes;
+        }
+
+        const currentBytes = Number(downloadedBytes);
+        const estimatedBytes = Math.ceil(
+            (currentBytes * durationSeconds) / processedSeconds,
+        );
+
+        return BigInt(Math.max(currentBytes, estimatedBytes));
     }
 }
