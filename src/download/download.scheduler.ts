@@ -28,16 +28,27 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         );
     }
 
-    //TODO: Should probably handle `DOWNLOADING` state differently, as it may indicate an interrupted download that needs to be resumed, rather than just re-queued.
     async onApplicationBootstrap() {
+        // Downloads left in `DOWNLOADING` were interrupted by a shutdown/crash:
+        // reset them to `QUEUED` so the worker can claim and restart them
+        // (ffmpeg overwrites the partial temp file).
+        const interrupted = await this.prisma.download.updateMany({
+            where: { status: DownloadStatus.DOWNLOADING },
+            data: { status: DownloadStatus.QUEUED },
+        });
+
+        if (interrupted.count > 0) {
+            this.logger.warn(
+                `Re-queued ${interrupted.count} interrupted download(s).`,
+            );
+        }
+
         const downloads = await this.prisma.download.findMany({
             select: {
                 id: true,
             },
             where: {
-                status: {
-                    in: [DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING],
-                },
+                status: DownloadStatus.QUEUED,
             },
             orderBy: {
                 createdAt: 'asc',
