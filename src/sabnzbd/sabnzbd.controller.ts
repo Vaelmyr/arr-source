@@ -24,6 +24,7 @@ import { SabnzbdService } from './sabnzbd.service.js';
 import { FileInterceptor } from '@nestjs/platform-express';
 import { SabnzbdApiGuard } from './sabnzbd-api.guard.js';
 import { SabnzbdQueryPipe } from './sabnzbd-query.pipe.js';
+import { omit } from 'es-toolkit/object';
 
 @Controller('sabnzbd')
 @UseGuards(SabnzbdApiGuard)
@@ -48,7 +49,9 @@ export class SabnzbdController {
         | SabnzbdHistoryResponseDto
         | SabnzbdHistoryDeleteResponseDto
     > {
-        this.logger.debug(`Received GET API request: ${JSON.stringify(query)}`);
+        this.logger.debug(
+            `Received GET API request: ${JSON.stringify(omit(query, ['apikey']))}`,
+        );
 
         // Raw `name` action: the typed DTOs only model the supported ones,
         // but SABnzbd clients may send others (e.g. `pause`, `resume`).
@@ -103,7 +106,7 @@ export class SabnzbdController {
         @UploadedFile() file?: Express.Multer.File,
     ): Promise<SabnzbdAddFileResponseDto> {
         this.logger.debug(
-            `Received POST API request: ${JSON.stringify(query)}`,
+            `Received POST API request: ${JSON.stringify(omit(query, ['apikey']))}`,
             file,
         );
 

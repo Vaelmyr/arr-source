@@ -82,9 +82,10 @@ export class SearchService {
             NewznabSearchItemDto,
         );
 
+        // Only titles: the enclosure URL embeds the API key.
         this.logger.debug(
-            `Mapped search results to NewznabSearchItemDto:`,
-            JSON.stringify(items, null, 2),
+            `Mapped ${items.length} search result(s) to NewznabSearchItemDto:`,
+            items.map((item) => item.title),
         );
 
         //TODO: Implement correct `title` and `description` values for the NewznabSearchResponse based on the search query and results.

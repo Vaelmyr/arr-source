@@ -82,10 +82,6 @@ export class ProvidersMapper extends AutomapperProfile {
         url.searchParams.set('id', base64EncodedDownloadRef);
         url.searchParams.set('apikey', this.config.get<string>('API_KEY', ''));
 
-        console.log(
-            `Download URL for release ${release.id}: ${url.toString()}`,
-        );
-
         return url.toString();
     }
 
