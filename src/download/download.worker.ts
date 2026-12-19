@@ -7,6 +7,7 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { FfmpegDownloader } from './downloaders/ffmpeg.downloader.js';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { findAncestorDir } from '../common/path.utils.js';
 
 @Injectable()
 export class DownloadWorker {
@@ -66,12 +67,6 @@ export class DownloadWorker {
             tempPath = download.tempPath ?? undefined;
 
             const provider = this.providersRegistry.get(download.providerId);
-            if (!provider) {
-                throw new Error(
-                    `Provider with ID '${download.providerId}' not found for Download ID '${downloadId}'.`,
-                );
-            }
-
             const source = await provider.resolveDownload(download.downloadRef);
             signal.throwIfAborted();
 
@@ -169,6 +164,7 @@ export class DownloadWorker {
 
             await mkdir(dirname(download.outputPath), { recursive: true });
             await rename(result.outputPath, download.outputPath);
+            await this.removeTempDir(download.id, download.tempPath);
 
             await this.prisma.download.update({
                 where: { id: download.id },
@@ -200,13 +196,7 @@ export class DownloadWorker {
             }
 
             if (tempPath) {
-                try {
-                    await rm(tempPath, { force: true });
-                } catch (cleanupError) {
-                    this.logger.warn(
-                        `Could not remove temporary file for Download ID '${downloadId}': ${String(cleanupError)}`,
-                    );
-                }
+                await this.removeTempDir(downloadId, tempPath);
             }
 
             // A cancelled download's row is deleted by whoever cancelled it.
@@ -238,6 +228,26 @@ export class DownloadWorker {
                   : DownloadEvent.FAILED,
             { downloadId },
         );
+    }
+
+    /**
+     * Remove the temporary directory of a download (`.partial/<id>/`),
+     * or just the temporary file if it is not inside a per-download directory.
+     * Errors are logged, not thrown: cleanup must not change the download outcome.
+     */
+    private async removeTempDir(
+        downloadId: string,
+        tempPath: string,
+    ): Promise<void> {
+        const target = findAncestorDir(tempPath, downloadId) ?? tempPath;
+
+        try {
+            await rm(target, { recursive: true, force: true });
+        } catch (error) {
+            this.logger.warn(
+                `Could not remove temporary files for Download ID '${downloadId}': ${String(error)}`,
+            );
+        }
     }
 
     private async claim(downloadId: string) {

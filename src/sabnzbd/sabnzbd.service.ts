@@ -27,7 +27,9 @@ import { rm } from 'node:fs/promises';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
+import type { BaseProvider } from '../providers/base.provider.js';
 import { DownloadDto } from '../download/download.types.js';
+import { findAncestorDir, isPathInside } from '../common/path.utils.js';
 import { ConfigService } from '@nestjs/config';
 
 @Injectable()
@@ -163,14 +165,14 @@ export class SabnzbdService {
 
         const { providerId, itemId, title, data } = validatedDownloadRef;
 
-        let provider;
+        let provider: BaseProvider;
         try {
             provider = this.providersRegistry.get(providerId);
         } catch {
             throw new BadRequestException('Unknown download provider');
         }
 
-        if (!provider?.validateDownloadRef(data)) {
+        if (!provider.validateDownloadRef(data)) {
             throw new BadRequestException(
                 'Invalid provider download reference',
             );
@@ -382,35 +384,36 @@ export class SabnzbdService {
     }
 
     /**
-     * Remove the output and temporary files of the given downloads,
-     * refusing any path outside of the downloads directory.
+     * Remove the output and temporary files of the given downloads, together
+     * with their per-download directories (`<id>/`), refusing any path outside
+     * of the downloads directory. All paths are validated before deleting anything.
      */
     private async removeDownloadFiles(
-        downloads: Array<Pick<DownloadDto, 'outputPath' | 'tempPath'>>,
+        downloads: Array<Pick<DownloadDto, 'id' | 'outputPath' | 'tempPath'>>,
     ): Promise<void> {
+        const targets: string[] = [];
+
         for (const download of downloads) {
             for (const filePath of [download.outputPath, download.tempPath]) {
                 if (!filePath) {
                     continue;
                 }
 
-                const relativePath = path.relative(
-                    this.downloadsDir,
-                    path.resolve(filePath),
-                );
+                const target =
+                    findAncestorDir(filePath, download.id) ?? filePath;
 
-                if (
-                    relativePath === '..' ||
-                    relativePath.startsWith(`..${path.sep}`) ||
-                    path.isAbsolute(relativePath)
-                ) {
+                if (!isPathInside(this.downloadsDir, target)) {
                     throw new BadRequestException(
                         'Download has an invalid file path',
                     );
                 }
 
-                await rm(filePath, { force: true });
+                targets.push(target);
             }
+        }
+
+        for (const target of targets) {
+            await rm(target, { recursive: true, force: true });
         }
     }
 

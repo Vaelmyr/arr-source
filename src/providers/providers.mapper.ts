@@ -71,9 +71,7 @@ export class ProvidersMapper extends AutomapperProfile {
         );
 
         const title = this.buildSonarrReleaseTitle(release);
-        const extendedDownloadRef = Object.assign(release.downloadRef, {
-            title,
-        });
+        const extendedDownloadRef = { ...release.downloadRef, title };
 
         const base64EncodedDownloadRef = Buffer.from(
             JSON.stringify(extendedDownloadRef),

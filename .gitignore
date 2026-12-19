@@ -62,3 +62,6 @@ report.[0-9]*.[0-9]*.[0-9]*.[0-9]*.json
 # Prisma
 /src/generated/prisma
 *.db
+
+# TypeScript incremental build info
+*.tsbuildinfo

@@ -16,7 +16,6 @@ export class DownloadDto implements Download {
 
     providerId: string;
     itemId: string;
-    titleId: string;
 
     title: string;
     category: string | null;

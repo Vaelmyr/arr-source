@@ -9,7 +9,6 @@ import {
 import { AutomapperProfile, InjectMapper } from '@automapper/nestjs';
 import { Injectable } from '@nestjs/common';
 import {
-    StreamingCommunityDownloadRefDto,
     StreamingCommunityMediaDto,
     StreamingCommunityReleaseDto,
 } from './streaming-community.types.js';

@@ -1,20 +1,21 @@
 import {
-    BadRequestException,
     CanActivate,
     ExecutionContext,
     Injectable,
+    UnauthorizedException,
 } from '@nestjs/common';
 import { Observable } from 'rxjs';
 import { Request } from 'express';
 import { ConfigService } from '@nestjs/config';
 import { SabnzbdApiQuery, SabnzbdApiMode } from './sabnzbd.types.js';
+import { isValidApiKey } from '../common/api-key.utils.js';
 
 /**
  * Guard to validate Sabnzbd API requests.
  * It checks for the presence of the `apikey` query parameter for search requests
  * and validates it against the expected API key.
  *
- * If the `apikey` is missing or invalid, it throws a `BadRequestException`.
+ * If the `apikey` is missing or invalid, it throws an `UnauthorizedException`.
  */
 @Injectable()
 export class SabnzbdApiGuard implements CanActivate {
@@ -33,16 +34,16 @@ export class SabnzbdApiGuard implements CanActivate {
             query.mode === SabnzbdApiMode.ADD_FILE;
 
         if (requiresApiKey && !query.apikey) {
-            throw new BadRequestException(
+            throw new UnauthorizedException(
                 'Missing required query parameter: apikey',
             );
         }
 
         if (
             query.apikey &&
-            query.apikey !== this.config.get<string>('API_KEY')
+            !isValidApiKey(query.apikey, this.config.get<string>('API_KEY'))
         ) {
-            throw new BadRequestException('Invalid API key');
+            throw new UnauthorizedException('Invalid API key');
         }
 
         return true;

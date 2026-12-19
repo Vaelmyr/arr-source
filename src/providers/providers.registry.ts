@@ -16,12 +16,16 @@ export class ProvidersRegistry {
 
     /**
      * Returns the provider instance for the given provider ID.
+     *
+     * @throws An error if no provider is registered with the given ID.
      */
-    public get(providerId: string): BaseProvider | undefined {
-        if (!this.providersMap.has(providerId)) {
+    public get(providerId: string): BaseProvider {
+        const provider = this.providersMap.get(providerId);
+
+        if (!provider) {
             throw new Error(`Provider with ID '${providerId}' not found.`);
         }
 
-        return this.providersMap.get(providerId);
+        return provider;
     }
 }
