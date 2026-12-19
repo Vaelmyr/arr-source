@@ -85,15 +85,42 @@ export class ProvidersMapper extends AutomapperProfile {
         return url.toString();
     }
 
+    /**
+     * Build a scene-style release title that Sonarr/Radarr can parse,
+     * e.g. `Title.S01E02.1080p.WEB-DL`, `Title.S01.WEB-DL` (season pack)
+     * or `Title.1080p.WEB-DL` (no season, e.g. movies).
+     * Missing parts are omitted instead of being rendered as `undefined`.
+     */
     private buildSonarrReleaseTitle(release: ProviderReleaseDto): string {
-        const title = this.normalizeReleaseTitle(release.title);
+        const parts = [
+            this.normalizeReleaseTitle(release.title),
+            this.buildEpisodeTag(release.seasonNumber, release.episodeNumber),
+            release.quality,
+            'WEB-DL',
+        ];
 
-        const season = String(release.seasonNumber).padStart(2, '0');
-        const episode = String(release.episodeNumber).padStart(2, '0');
+        return parts.filter(Boolean).join('.');
+    }
 
-        return [title, `S${season}E${episode}`, release.quality, 'WEB-DL'].join(
-            '.',
-        );
+    /**
+     * Build the `SxxEyy` tag, `Sxx` when the episode is missing,
+     * or `undefined` when the season is missing.
+     */
+    private buildEpisodeTag(
+        seasonNumber?: number,
+        episodeNumber?: string | number,
+    ): string | undefined {
+        if (seasonNumber === undefined) {
+            return undefined;
+        }
+
+        const season = `S${String(seasonNumber).padStart(2, '0')}`;
+
+        if (episodeNumber === undefined || episodeNumber === '') {
+            return season;
+        }
+
+        return `${season}E${String(episodeNumber).padStart(2, '0')}`;
     }
 
     private normalizeReleaseTitle(value: string): string {

@@ -31,7 +31,7 @@ export class ProviderReleaseDto<TDownloadRefDto = ProviderBaseDownloadRefDto> {
     episodeNumber?: string | number;
 
     size?: number;
-    quality: string;
+    quality?: string;
 
     publishedAt?: Date;
 
