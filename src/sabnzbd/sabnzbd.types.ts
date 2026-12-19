@@ -50,7 +50,9 @@ export type SabnzbdApiQuery =
     | SabnzbdGetConfigQueryDto
     | SabnzbdAddFileQueryDto
     | SabnzbdQueueQueryDto
-    | SabnzbdHistoryQueryDto;
+    | SabnzbdQueueDeleteQueryDto
+    | SabnzbdHistoryQueryDto
+    | SabnzbdHistoryDeleteQueryDto;
 
 export class SabnzbdBaseQueryDto {
     mode: SabnzbdApiMode;
@@ -125,8 +127,29 @@ export class SabnzbdAddFileResponseDto {
     nzo_ids: string[];
 }
 
+/**
+ * `mode=queue` without `name`: list the queue.
+ */
 export class SabnzbdQueueQueryDto extends SabnzbdBaseQueryDto {
     declare mode: SabnzbdApiMode.QUEUE;
+    declare name?: undefined;
+}
+
+/**
+ * `mode=queue&name=delete`: delete items from the queue.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api#queue_delete
+ */
+export class SabnzbdQueueDeleteQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.QUEUE;
+    declare name: 'delete';
+
+    value: string;
+    del_files?: '0' | '1';
+}
+
+export class SabnzbdQueueDeleteResponseDto {
+    status: boolean;
+    nzo_ids: string[];
 }
 
 export class SabnzbdQueueResponseDto {
@@ -153,13 +176,25 @@ export class SabnzbdQueueSlotDto {
     percentage: number;
 }
 
+/**
+ * `mode=history` without `name`: list the history.
+ */
 export class SabnzbdHistoryQueryDto extends SabnzbdBaseQueryDto {
     declare mode: SabnzbdApiMode.HISTORY;
+    declare name?: undefined;
+}
 
-    name?: 'delete';
-    value?: string;
-    del_files?: string;
-    archive?: string;
+/**
+ * `mode=history&name=delete`: delete items from the history.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api#history_delete
+ */
+export class SabnzbdHistoryDeleteQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.HISTORY;
+    declare name: 'delete';
+
+    value: string;
+    del_files?: '0' | '1';
+    archive?: '0' | '1';
 }
 
 export class SabnzbdHistoryDeleteResponseDto {

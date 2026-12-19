@@ -12,6 +12,8 @@ import { dirname } from 'node:path';
 export class DownloadWorker {
     private readonly logger = new Logger(DownloadWorker.name);
 
+    private readonly controllers = new Map<string, AbortController>();
+
     constructor(
         private readonly prisma: PrismaService,
         private readonly providersRegistry: ProvidersRegistry,
@@ -20,9 +22,34 @@ export class DownloadWorker {
     ) {}
 
     /**
+     * Abort a running download. The worker stops ffmpeg, removes the
+     * temporary file and emits `DownloadEvent.CANCELLED` without touching
+     * the database row, which is owned by the caller.
+     *
+     * @returns `true` if the download was running and has been aborted.
+     */
+    public cancel(downloadId: string): boolean {
+        const controller = this.controllers.get(downloadId);
+
+        if (!controller) {
+            return false;
+        }
+
+        this.logger.debug(`Cancelling download ${downloadId}`);
+        controller.abort();
+
+        return true;
+    }
+
+    /**
      * Run a download by claiming it, resolving the source, and downloading it using ffmpeg.
      */
     public async run(downloadId: string): Promise<void> {
+        // Registered synchronously, so `cancel()` works as soon as `run()` is called.
+        const controller = new AbortController();
+        const { signal } = controller;
+        this.controllers.set(downloadId, controller);
+
         let claimedDownloadId: string | undefined;
         let tempPath: string | undefined;
         let isCompleted = false;
@@ -46,6 +73,8 @@ export class DownloadWorker {
             }
 
             const source = await provider.resolveDownload(download.downloadRef);
+            signal.throwIfAborted();
+
             if (!source) {
                 throw new Error(
                     `Failed to resolve download for Download ID '${downloadId}' using Provider ID '${download.providerId}'.`,
@@ -58,8 +87,11 @@ export class DownloadWorker {
                 );
             }
 
-            const durationSeconds =
-                await this.ffmpegDownloader.probeDuration(source);
+            const durationSeconds = await this.ffmpegDownloader.probeDuration(
+                source,
+                signal,
+            );
+            signal.throwIfAborted();
 
             const initialEstimatedBytes =
                 durationSeconds !== undefined &&
@@ -89,6 +121,7 @@ export class DownloadWorker {
 
             const result = await this.ffmpegDownloader.download(source, {
                 outputPath: download.tempPath,
+                signal,
                 onProgress: (progress) => {
                     processedSeconds = Math.max(
                         processedSeconds,
@@ -132,6 +165,7 @@ export class DownloadWorker {
             });
 
             await progressUpdate;
+            signal.throwIfAborted();
 
             await mkdir(dirname(download.outputPath), { recursive: true });
             await rename(result.outputPath, download.outputPath);
@@ -156,10 +190,14 @@ export class DownloadWorker {
             const message =
                 error instanceof Error ? error.message : String(error);
 
-            this.logger.error(
-                `Download with ID '${downloadId}' failed: ${message}`,
-                error instanceof Error ? error.stack : undefined,
-            );
+            if (signal.aborted) {
+                this.logger.log(`Download with ID '${downloadId}' cancelled.`);
+            } else {
+                this.logger.error(
+                    `Download with ID '${downloadId}' failed: ${message}`,
+                    error instanceof Error ? error.stack : undefined,
+                );
+            }
 
             if (tempPath) {
                 try {
@@ -171,7 +209,8 @@ export class DownloadWorker {
                 }
             }
 
-            if (claimedDownloadId) {
+            // A cancelled download's row is deleted by whoever cancelled it.
+            if (claimedDownloadId && !signal.aborted) {
                 try {
                     await this.prisma.download.update({
                         where: { id: claimedDownloadId },
@@ -187,10 +226,16 @@ export class DownloadWorker {
                     );
                 }
             }
+        } finally {
+            this.controllers.delete(downloadId);
         }
 
         this.eventEmitter.emit(
-            isCompleted ? DownloadEvent.COMPLETED : DownloadEvent.FAILED,
+            isCompleted
+                ? DownloadEvent.COMPLETED
+                : signal.aborted
+                  ? DownloadEvent.CANCELLED
+                  : DownloadEvent.FAILED,
             { downloadId },
         );
     }

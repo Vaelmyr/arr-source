@@ -26,7 +26,7 @@ export class FfmpegDownloader {
 
         this.logger.debug(`Starting ffmpeg: ffmpeg ${args.join(' ')}`);
 
-        await this.execute(args, options.onProgress);
+        await this.execute(args, options.onProgress, options.signal);
         const outputStat = await stat(options.outputPath);
 
         return {
@@ -40,6 +40,7 @@ export class FfmpegDownloader {
      */
     public async probeDuration(
         source: HlsStreamDto,
+        signal?: AbortSignal,
     ): Promise<number | undefined> {
         const args = ['-v', 'error'];
 
@@ -63,6 +64,7 @@ export class FfmpegDownloader {
             const { stdout } = await execFileAsync('ffprobe', args, {
                 timeout: 15_000,
                 maxBuffer: 64_000,
+                signal,
             });
 
             const durationSeconds = Number(stdout.trim());
@@ -78,14 +80,17 @@ export class FfmpegDownloader {
 
     /**
      * Spawn a child process to run ffmpeg with the given arguments and report progress.
+     * Aborting the `signal` kills the process and rejects with an `AbortError`.
      */
     private execute(
         args: string[],
         onProgress?: (progress: DownloadProgressDto) => void,
+        signal?: AbortSignal,
     ): Promise<void> {
         return new Promise((resolve, reject) => {
             const process = spawn('ffmpeg', args, {
                 stdio: ['ignore', 'pipe', 'pipe'],
+                signal,
             });
 
             const progressState = new Map<string, string>();

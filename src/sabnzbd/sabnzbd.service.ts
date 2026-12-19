@@ -7,7 +7,9 @@ import {
     type SabnzbdGetConfigResponseDto,
     type SabnzbdAddFileResponseDto,
     type SabnzbdQueueResponseDto,
-    type SabnzbdHistoryQueryDto,
+    type SabnzbdQueueDeleteQueryDto,
+    type SabnzbdQueueDeleteResponseDto,
+    type SabnzbdHistoryDeleteQueryDto,
     type SabnzbdHistoryDeleteResponseDto,
     SabnzbdQueueSlotDto,
     SabnzbdHistoryResponseDto,
@@ -286,71 +288,130 @@ export class SabnzbdService {
         };
     }
 
-    async deleteHistory(
-        query: SabnzbdHistoryQueryDto,
-    ): Promise<SabnzbdHistoryDeleteResponseDto> {
-        if (typeof query.value !== 'string') {
-            throw new BadRequestException('Invalid history item ID');
+    /**
+     * Delete items from the queue, aborting them if they are running
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api#queue_delete
+     */
+    async deleteQueue(
+        query: SabnzbdQueueDeleteQueryDto,
+    ): Promise<SabnzbdQueueDeleteResponseDto> {
+        const queryArgs = {
+            id: {
+                in: this.parseNzoIds(query.value, 'Invalid queue item ID'),
+            },
+            status: {
+                in: [
+                    DownloadStatus.QUEUED,
+                    DownloadStatus.DOWNLOADING,
+                    DownloadStatus.PAUSED,
+                ],
+            },
+        };
+
+        const downloads = await this.prisma.download.findMany({
+            where: queryArgs,
+        });
+
+        for (const download of downloads) {
+            this.downloadScheduler.cancel(download.id);
         }
 
-        const ids = query.value
+        await this.prisma.download.deleteMany({
+            where: queryArgs,
+        });
+
+        if (query.del_files === '1') {
+            await this.removeDownloadFiles(downloads);
+        }
+
+        this.logger.debug(
+            `Deleted ${downloads.length} item(s) from the queue: ${downloads.map((d) => d.id).join(', ')}`,
+        );
+
+        return {
+            status: true,
+            nzo_ids: downloads.map((download) => download.id),
+        };
+    }
+
+    async deleteHistory(
+        query: SabnzbdHistoryDeleteQueryDto,
+    ): Promise<SabnzbdHistoryDeleteResponseDto> {
+        const queryArgs = {
+            id: {
+                in: this.parseNzoIds(query.value, 'Invalid history item ID'),
+            },
+            status: {
+                in: [DownloadStatus.COMPLETED, DownloadStatus.FAILED],
+            },
+        };
+
+        const downloads = await this.prisma.download.findMany({
+            where: queryArgs,
+        });
+
+        if (query.del_files === '1') {
+            await this.removeDownloadFiles(downloads);
+        }
+
+        await this.prisma.download.deleteMany({
+            where: queryArgs,
+        });
+
+        return { status: true };
+    }
+
+    /**
+     * Parse a comma-separated list of `nzo_id`s, as sent in the `value` parameter.
+     */
+    private parseNzoIds(value: unknown, errorMessage: string): string[] {
+        if (typeof value !== 'string') {
+            throw new BadRequestException(errorMessage);
+        }
+
+        const ids = value
             .split(',')
             .map((id) => id.trim())
             .filter(Boolean);
 
-        if (!ids?.length || ids.some((id) => !id.startsWith('SABnzbd_nzo_'))) {
-            throw new BadRequestException('Invalid history item ID');
+        if (!ids.length || ids.some((id) => !id.startsWith('SABnzbd_nzo_'))) {
+            throw new BadRequestException(errorMessage);
         }
 
-        const downloads = await this.prisma.download.findMany({
-            where: {
-                id: { in: ids },
-                status: {
-                    in: [DownloadStatus.COMPLETED, DownloadStatus.FAILED],
-                },
-            },
-        });
+        return ids;
+    }
 
-        if (query.del_files === '1') {
-            for (const download of downloads) {
-                for (const filePath of [
-                    download.outputPath,
-                    download.tempPath,
-                ]) {
-                    if (!filePath) {
-                        continue;
-                    }
-
-                    const relativePath = path.relative(
-                        this.downloadsDir,
-                        path.resolve(filePath),
-                    );
-
-                    if (
-                        relativePath === '..' ||
-                        relativePath.startsWith(`..${path.sep}`) ||
-                        path.isAbsolute(relativePath)
-                    ) {
-                        throw new BadRequestException(
-                            'History item has an invalid file path',
-                        );
-                    }
-
-                    await rm(filePath, { force: true });
+    /**
+     * Remove the output and temporary files of the given downloads,
+     * refusing any path outside of the downloads directory.
+     */
+    private async removeDownloadFiles(
+        downloads: Array<Pick<DownloadDto, 'outputPath' | 'tempPath'>>,
+    ): Promise<void> {
+        for (const download of downloads) {
+            for (const filePath of [download.outputPath, download.tempPath]) {
+                if (!filePath) {
+                    continue;
                 }
+
+                const relativePath = path.relative(
+                    this.downloadsDir,
+                    path.resolve(filePath),
+                );
+
+                if (
+                    relativePath === '..' ||
+                    relativePath.startsWith(`..${path.sep}`) ||
+                    path.isAbsolute(relativePath)
+                ) {
+                    throw new BadRequestException(
+                        'Download has an invalid file path',
+                    );
+                }
+
+                await rm(filePath, { force: true });
             }
         }
-
-        await this.prisma.download.deleteMany({
-            where: {
-                id: { in: ids },
-                status: {
-                    in: [DownloadStatus.COMPLETED, DownloadStatus.FAILED],
-                },
-            },
-        });
-
-        return { status: true };
     }
 
     private getSafeFileName(title: string, extension: string = 'mkv'): string {

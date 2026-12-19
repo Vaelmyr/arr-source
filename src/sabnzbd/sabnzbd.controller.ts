@@ -16,6 +16,7 @@ import {
     SabnzbdHistoryResponseDto,
     SabnzbdHistoryDeleteResponseDto,
     SabnzbdQueueResponseDto,
+    SabnzbdQueueDeleteResponseDto,
     SabnzbdVersionResponseDto,
     type SabnzbdApiQuery,
 } from './sabnzbd.types.js';
@@ -43,10 +44,15 @@ export class SabnzbdController {
         | SabnzbdVersionResponseDto
         | SabnzbdGetConfigResponseDto
         | SabnzbdQueueResponseDto
+        | SabnzbdQueueDeleteResponseDto
         | SabnzbdHistoryResponseDto
         | SabnzbdHistoryDeleteResponseDto
     > {
         this.logger.debug(`Received GET API request: ${JSON.stringify(query)}`);
+
+        // Raw `name` action: the typed DTOs only model the supported ones,
+        // but SABnzbd clients may send others (e.g. `pause`, `resume`).
+        const action: unknown = query.name;
 
         switch (query.mode) {
             case SabnzbdApiMode.VERSION:
@@ -54,13 +60,22 @@ export class SabnzbdController {
             case SabnzbdApiMode.GET_CONFIG:
                 return this.sabnzbdService.getConfig();
             case SabnzbdApiMode.QUEUE:
+                if (query.name === 'delete') {
+                    return this.sabnzbdService.deleteQueue(query);
+                } else if (action) {
+                    this.logger.warn(
+                        `Unsupported queue action: ${String(action)}. Returning empty response.`,
+                    );
+                    return {} as any;
+                }
+
                 return this.sabnzbdService.queue();
             case SabnzbdApiMode.HISTORY:
                 if (query.name === 'delete') {
                     return this.sabnzbdService.deleteHistory(query);
-                } else if (query.name) {
+                } else if (action) {
                     this.logger.warn(
-                        `Unsupported history action: ${query.name}. Returning empty response.`,
+                        `Unsupported history action: ${String(action)}. Returning empty response.`,
                     );
                     return {} as any;
                 }

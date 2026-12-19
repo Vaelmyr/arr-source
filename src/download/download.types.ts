@@ -8,6 +8,7 @@ export enum DownloadEvent {
     RESUMED = 'download.resumed',
     COMPLETED = 'download.completed',
     FAILED = 'download.failed',
+    CANCELLED = 'download.cancelled',
 }
 
 export class DownloadDto implements Download {
@@ -55,6 +56,7 @@ export class DownloadResultDto {
 export class DownloadOptionsDto {
     outputPath: string;
     onProgress?: (progress: DownloadProgressDto) => void;
+    signal?: AbortSignal;
 }
 
 export class DownloadProgressDto {

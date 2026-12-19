@@ -89,10 +89,23 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         this.schedule();
     }
 
+    /**
+     * Remove a download from the pending queue, or abort it if it is running.
+     * The running slot is released when the worker emits `DownloadEvent.CANCELLED`.
+     */
+    public cancel(downloadId: string): void {
+        this.pending.delete(downloadId);
+
+        if (this.running.has(downloadId)) {
+            this.worker.cancel(downloadId);
+        }
+    }
+
     @OnEvent(DownloadEvent.COMPLETED)
     @OnEvent(DownloadEvent.FAILED)
-    handleCompletedOrFailed({ downloadId }: DownloadEventPayload): void {
-        this.logger.debug(`Download ${downloadId} completed or failed.`);
+    @OnEvent(DownloadEvent.CANCELLED)
+    handleFinished({ downloadId }: DownloadEventPayload): void {
+        this.logger.debug(`Download ${downloadId} finished.`);
 
         this.running.delete(downloadId);
         this.schedule();
