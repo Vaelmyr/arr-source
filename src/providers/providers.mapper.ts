@@ -14,6 +14,7 @@ import {
     NewznabSearchItemDto,
 } from '../newznab/newznab.types.js';
 import { ConfigService } from '@nestjs/config';
+import { buildEpisodeTag } from './providers.utils.js';
 
 @Injectable()
 export class ProvidersMapper extends AutomapperProfile {
@@ -94,33 +95,12 @@ export class ProvidersMapper extends AutomapperProfile {
     private buildSonarrReleaseTitle(release: ProviderReleaseDto): string {
         const parts = [
             this.normalizeReleaseTitle(release.title),
-            this.buildEpisodeTag(release.seasonNumber, release.episodeNumber),
+            buildEpisodeTag(release.seasonNumber, release.episodeNumber),
             release.quality,
             'WEB-DL',
         ];
 
         return parts.filter(Boolean).join('.');
-    }
-
-    /**
-     * Build the `SxxEyy` tag, `Sxx` when the episode is missing,
-     * or `undefined` when the season is missing.
-     */
-    private buildEpisodeTag(
-        seasonNumber?: number,
-        episodeNumber?: string | number,
-    ): string | undefined {
-        if (seasonNumber === undefined) {
-            return undefined;
-        }
-
-        const season = `S${String(seasonNumber).padStart(2, '0')}`;
-
-        if (episodeNumber === undefined || episodeNumber === '') {
-            return season;
-        }
-
-        return `${season}E${String(episodeNumber).padStart(2, '0')}`;
     }
 
     private normalizeReleaseTitle(value: string): string {

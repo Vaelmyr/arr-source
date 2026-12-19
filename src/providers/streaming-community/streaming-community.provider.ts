@@ -16,6 +16,7 @@ import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.
 import { HlsStreamDto } from '../../extractors/extractors.types.js';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
+import { buildEpisodeTag } from '../providers.utils.js';
 
 @Injectable()
 export class StreamingCommunityProvider extends BaseProvider {
@@ -158,7 +159,15 @@ export class StreamingCommunityProvider extends BaseProvider {
                                 mediaTitle: item.canonicalTitle,
                                 episodeTitle:
                                     episode.name ??
-                                    `${season.name}.S${String(season.number).padEnd(2, '0')}E${String(episode.number).padEnd(2, '0')}`,
+                                    [
+                                        season.name,
+                                        buildEpisodeTag(
+                                            season.number,
+                                            episode.number,
+                                        ),
+                                    ]
+                                        .filter(Boolean)
+                                        .join('.'),
 
                                 seasonNumber: season.number,
                                 episodeNumber: episode.number,
