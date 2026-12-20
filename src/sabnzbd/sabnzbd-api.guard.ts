@@ -12,7 +12,7 @@ import { isValidApiKey } from '../common/api-key.utils.js';
 
 /**
  * Guard to validate Sabnzbd API requests.
- * It checks for the presence of the `apikey` query parameter for search requests
+ * It requires the `apikey` query parameter for every mode but `version`,
  * and validates it against the expected API key.
  *
  * If the `apikey` is missing or invalid, it throws an `UnauthorizedException`.
@@ -27,11 +27,9 @@ export class SabnzbdApiGuard implements CanActivate {
         const request = context.switchToHttp().getRequest<Request>();
         const query = request.query as SabnzbdApiQuery;
 
-        const requiresApiKey =
-            query.mode === SabnzbdApiMode.GET_CONFIG ||
-            query.mode === SabnzbdApiMode.QUEUE ||
-            query.mode === SabnzbdApiMode.HISTORY ||
-            query.mode === SabnzbdApiMode.ADD_FILE;
+        // Only the version is public, as in SABnzbd: any other mode,
+        // including the ones added later, requires the API key.
+        const requiresApiKey = query.mode !== SabnzbdApiMode.VERSION;
 
         if (requiresApiKey && !query.apikey) {
             throw new UnauthorizedException(
