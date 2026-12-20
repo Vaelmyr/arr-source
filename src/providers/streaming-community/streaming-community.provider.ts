@@ -13,7 +13,6 @@ import {
     StreamingCommunityEpisodeDto,
     StreamingCommunityDownloadRefDataDto,
 } from './streaming-community.types.js';
-import { createLimiter, type Limiter } from '../../common/concurrency.utils.js';
 import {
     SearchMediaType,
     type SearchRequestDto,
@@ -49,9 +48,6 @@ export class StreamingCommunityProvider extends BaseProvider {
 
     /** Language of the streams without separate audio tracks. */
     private readonly audioLanguage: string;
-
-    /** Maximum number of parallel requests to the site during a search. */
-    private readonly searchConcurrency: number;
 
     /** TV shows and episodes per TV show included in a browse (RSS) search. */
     private readonly browseSeriesLimit: number;
@@ -93,8 +89,6 @@ export class StreamingCommunityProvider extends BaseProvider {
             episode: config.getOrThrow<number>('CACHE_EPISODE_TTL_SECONDS'),
         };
 
-        this.searchConcurrency =
-            config.getOrThrow<number>('SEARCH_CONCURRENCY');
         this.browseSeriesLimit = config.getOrThrow<number>(
             'BROWSE_SERIES_LIMIT',
         );
@@ -110,13 +104,9 @@ export class StreamingCommunityProvider extends BaseProvider {
             `Searching on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}, Browse=${request.isBrowse === true}`,
         );
 
-        // Shared by the whole search, so that the requests to the site are
-        // limited overall, however many media and episodes match.
-        const limit = createLimiter(this.searchConcurrency);
-
         const releases = request.isBrowse
-            ? await this.browse(limit)
-            : await this.searchByQuery(request, limit);
+            ? await this.browse()
+            : await this.searchByQuery(request);
 
         const output: Array<
             ProviderReleaseDto<StreamingCommunityDownloadRefDto>
@@ -140,7 +130,6 @@ export class StreamingCommunityProvider extends BaseProvider {
      */
     private async searchByQuery(
         request: SearchRequestDto,
-        limit: Limiter,
     ): Promise<StreamingCommunityReleaseDto[]> {
         const queries = [
             ...new Set(
@@ -161,11 +150,7 @@ export class StreamingCommunityProvider extends BaseProvider {
                     return await this.cache.get(
                         this.cacheKey('search', query.toLowerCase()),
                         this.cacheTtl.search,
-                        () =>
-                            limit(
-                                async () =>
-                                    (await this.client.search(query)).data,
-                            ),
+                        async () => (await this.client.search(query)).data,
                     );
                 } catch (error) {
                     this.logger.warn(
@@ -199,7 +184,6 @@ export class StreamingCommunityProvider extends BaseProvider {
                 media
                     .filter((item) => item.type === type)
                     .slice(0, MAX_ID_MATCH_CANDIDATES),
-                limit,
             );
         }
 
@@ -211,7 +195,7 @@ export class StreamingCommunityProvider extends BaseProvider {
 
         return (
             await Promise.all(
-                media.map((item) => this.searchMedia(item, request, limit)),
+                media.map((item) => this.searchMedia(item, request)),
             )
         ).flat();
     }
@@ -231,7 +215,6 @@ export class StreamingCommunityProvider extends BaseProvider {
      */
     private async withTitleDetails(
         media: ProviderMediaDto[],
-        limit: Limiter,
     ): Promise<ProviderMediaDto[]> {
         return Promise.all(
             media.map(async (item) => {
@@ -239,7 +222,7 @@ export class StreamingCommunityProvider extends BaseProvider {
                     const title = await this.cache.get(
                         this.cacheKey('title', item.id),
                         this.cacheTtl.title,
-                        () => limit(() => this.client.getTitle(item.id)),
+                        () => this.client.getTitle(item.id),
                     );
 
                     return this.mapper.map(
@@ -261,14 +244,12 @@ export class StreamingCommunityProvider extends BaseProvider {
      * Get the latest releases, for the RSS feed (a search without query):
      * the last episodes of the TV shows that aired most recently.
      */
-    private async browse(
-        limit: Limiter,
-    ): Promise<StreamingCommunityReleaseDto[]> {
+    private async browse(): Promise<StreamingCommunityReleaseDto[]> {
         const tvShows = (
             await this.cache.get(
                 this.cacheKey('latest'),
                 this.cacheTtl.latest,
-                () => limit(() => this.client.getRecentlyAiredTvShows()),
+                () => this.client.getRecentlyAiredTvShows(),
             )
         )
             .filter(
@@ -291,7 +272,6 @@ export class StreamingCommunityProvider extends BaseProvider {
                             ProviderMediaDto,
                         ),
                         tvShow.seasons_count!,
-                        limit,
                         (episodes) =>
                             episodes.slice(-this.browseEpisodesPerSeries),
                     ),
@@ -307,7 +287,6 @@ export class StreamingCommunityProvider extends BaseProvider {
     private async searchMedia(
         item: ProviderMediaDto,
         request: SearchRequestDto,
-        limit: Limiter,
     ): Promise<StreamingCommunityReleaseDto[]> {
         if (item.type === 'movie') {
             //TODO: Fetch movie details and map them to ProviderRelease[]
@@ -321,17 +300,13 @@ export class StreamingCommunityProvider extends BaseProvider {
             return [];
         }
 
-        return this.searchSeason(
-            item,
-            request.seasonNumber,
-            limit,
-            (episodes) =>
-                request.episodeNumber
-                    ? episodes.filter(
-                          (episode) =>
-                              Number(episode.number) === request.episodeNumber,
-                      )
-                    : episodes,
+        return this.searchSeason(item, request.seasonNumber, (episodes) =>
+            request.episodeNumber
+                ? episodes.filter(
+                      (episode) =>
+                          Number(episode.number) === request.episodeNumber,
+                  )
+                : episodes,
         );
     }
 
@@ -344,7 +319,6 @@ export class StreamingCommunityProvider extends BaseProvider {
     private async searchSeason(
         item: ProviderMediaDto,
         seasonNumber: number,
-        limit: Limiter,
         selectEpisodes: (
             episodes: StreamingCommunityEpisodeDto[],
         ) => StreamingCommunityEpisodeDto[],
@@ -355,7 +329,7 @@ export class StreamingCommunityProvider extends BaseProvider {
             season = await this.cache.get(
                 this.cacheKey('season', item.id, seasonNumber),
                 this.cacheTtl.season,
-                () => limit(() => this.client.getSeason(item.id, seasonNumber)),
+                () => this.client.getSeason(item.id, seasonNumber),
             );
         } catch (error) {
             this.logger.warn(
@@ -391,7 +365,7 @@ export class StreamingCommunityProvider extends BaseProvider {
         return (
             await Promise.all(
                 episodes.map((episode) =>
-                    limit(() => this.searchEpisode(item, season, episode)),
+                    this.searchEpisode(item, season, episode),
                 ),
             )
         ).flat();

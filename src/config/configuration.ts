@@ -133,15 +133,6 @@ export class EnvConfigDto {
     @Min(1)
     DOWNLOAD_MUX_STALL_TIMEOUT_SECONDS: number = 60;
 
-    /**
-     * Maximum number of parallel requests a provider sends to its site during
-     * a search (e.g. to resolve the episodes of a season).
-     */
-    @Type(() => Number)
-    @IsInt()
-    @Min(1)
-    SEARCH_CONCURRENCY: number = 4;
-
     // How long the responses of the sites are cached, in seconds, by kind
     // (`0` disables the cache of that kind). Downloads never use the cache:
     // they always resolve a fresh stream.
