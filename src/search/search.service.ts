@@ -32,7 +32,9 @@ export class SearchService {
 
         const results = await Promise.allSettled(
             this.providers
-                .filter((provider) => provider.supports(query.cat))
+                .filter((provider) =>
+                    provider.supports(query.cat, searchRequest.type),
+                )
                 .map((provider) => provider.search(searchRequest)),
         );
 

@@ -1,6 +1,7 @@
 import { inRange } from 'es-toolkit/math';
 import {
     type SearchDbIdentityDto,
+    SearchMediaType,
     type SearchRequestDto,
 } from '../search/search.types.js';
 import type {
@@ -52,15 +53,27 @@ export abstract class BaseProvider {
 
     /**
      * Check if the provider supports the given categories.
+     * Without categories (the `cat` parameter is optional in Newznab),
+     * check the media type of the search instead.
      *
      * @param categoryString A comma-separated string of category IDs.
+     * @param mediaType The media type of the search, used when no category is given.
      * @returns `true` if the provider supports at least one of the categories, `false` otherwise.
      */
-    public supports(categoryString?: string): boolean {
-        const categories = categoryString?.split(',').map(Number) ?? [];
+    public supports(
+        categoryString: string | undefined,
+        mediaType: SearchMediaType,
+    ): boolean {
+        const categories = (categoryString ?? '')
+            .split(',')
+            .filter((category) => category.trim() !== '')
+            .map(Number)
+            .filter((category) => Number.isInteger(category));
 
         if (categories.length === 0) {
-            return false;
+            return mediaType === SearchMediaType.MOVIE
+                ? this.capabilities.movies
+                : this.capabilities.tvShows || this.capabilities.anime;
         }
 
         return categories.some((category) => {
