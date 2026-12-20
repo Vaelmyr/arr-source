@@ -12,6 +12,12 @@ export class HlsStreamDto {
 
     audioTracks?: HlsStreamAudioTrackDto[];
     subtitleTracks?: HlsStreamSubtitleTrackDto[];
+
+    /**
+     * ISO 639-2 code of the audio inside the video playlist, for the streams
+     * without separate audio tracks (it isn't declared by the playlist).
+     */
+    muxedAudioLanguage?: string;
 }
 
 export class HlsStreamAudioTrackDto {

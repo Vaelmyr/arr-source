@@ -11,7 +11,7 @@ import { DownloadWorker } from './download.worker.js';
 export class DownloadScheduler implements OnApplicationBootstrap {
     private readonly logger = new Logger(DownloadScheduler.name);
 
-    private readonly MAX_CONCURRENT_DOWNLOADS: number = 1;
+    private readonly MAX_CONCURRENT_DOWNLOADS: number;
 
     private pending = new Set<string>();
     private running = new Set<string>();
@@ -22,9 +22,8 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         private readonly eventEmitter: EventEmitter2,
         private readonly worker: DownloadWorker,
     ) {
-        this.MAX_CONCURRENT_DOWNLOADS = this.config.get<number>(
+        this.MAX_CONCURRENT_DOWNLOADS = this.config.getOrThrow<number>(
             'MAX_CONCURRENT_DOWNLOADS',
-            1,
         );
     }
 

@@ -13,10 +13,6 @@ import {
 /** Metadata change rarely: keep resolved IDs and titles for a day. */
 const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
-//TODO: Make the language configurable (A7), together with the providers' one.
-const LANGUAGE = 'it-IT';
-const COUNTRY = 'IT';
-
 /**
  * Client for The Movie Database (TMDB), used to turn the IDs sent by
  * Sonarr/Radarr into the titles to search on the providers.
@@ -29,6 +25,11 @@ export class TmdbClient {
     private readonly logger = new Logger(TmdbClient.name);
 
     private readonly apiKey?: string;
+
+    /** Language of the titles (`it-IT`), and country of the alternative titles (`IT`). */
+    private readonly language: string;
+    private readonly country: string;
+
     private readonly cache = new Map<
         string,
         { value: unknown; expiresAt: number }
@@ -38,7 +39,11 @@ export class TmdbClient {
         private readonly http: HttpService,
         config: ConfigService,
     ) {
-        this.apiKey = config.get<string>('TMDB_API_KEY');
+        // `ConfigService` falls back to `process.env` for a value validated as
+        // `undefined`, so an empty key may still come back as `''`.
+        this.apiKey = config.get<string>('TMDB_API_KEY') || undefined;
+        this.language = config.getOrThrow<string>('TMDB_LANGUAGE');
+        this.country = this.language.split('-')[1];
     }
 
     public get isEnabled(): boolean {
@@ -109,7 +114,7 @@ export class TmdbClient {
     private async getTvTitles(tmdbId: number): Promise<string[]> {
         const details = await this.cached(`tv:${tmdbId}`, () =>
             this.get<TmdbTvDetailsDto>(`/tv/${tmdbId}`, {
-                language: LANGUAGE,
+                language: this.language,
                 append_to_response: 'alternative_titles',
             }),
         );
@@ -124,7 +129,7 @@ export class TmdbClient {
     private async getMovieTitles(tmdbId: number): Promise<string[]> {
         const details = await this.cached(`movie:${tmdbId}`, () =>
             this.get<TmdbMovieDetailsDto>(`/movie/${tmdbId}`, {
-                language: LANGUAGE,
+                language: this.language,
                 append_to_response: 'alternative_titles',
             }),
         );
@@ -140,7 +145,7 @@ export class TmdbClient {
         titles: Array<{ iso_3166_1: string; title: string }> | undefined,
     ): string[] {
         return (titles ?? [])
-            .filter((title) => title.iso_3166_1 === COUNTRY)
+            .filter((title) => title.iso_3166_1 === this.country)
             .map((title) => title.title);
     }
 

@@ -101,7 +101,13 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                 ),
                 forMember(
                     (d) => d.audioLanguages,
-                    mapFrom((s) => this.getLanguageCodes(s.audioTracks)),
+                    mapFrom((s) =>
+                        this.getLanguageCodes(
+                            s.audioTracks?.length
+                                ? s.audioTracks
+                                : [{ language: s.muxedAudioLanguage }],
+                        ),
+                    ),
                 ),
                 forMember(
                     (d) => d.subtitleLanguages,

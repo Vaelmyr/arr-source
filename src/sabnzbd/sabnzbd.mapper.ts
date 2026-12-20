@@ -29,6 +29,11 @@ export class SabnzbdMapper extends AutomapperProfile {
         super(mapper);
     }
 
+    /** Category of the downloads added without one. */
+    private get defaultCategory(): string {
+        return this.config.getOrThrow<string[]>('SABNZBD_CATEGORIES')[0];
+    }
+
     override get profile(): MappingProfile {
         return (mapper) => {
             // DownloadDto -> SabnzbdQueueSlotDto
@@ -58,7 +63,7 @@ export class SabnzbdMapper extends AutomapperProfile {
                 ),
                 forMember(
                     (d) => d.cat,
-                    mapFrom((s) => s.category ?? 'tv'),
+                    mapFrom((s) => s.category ?? this.defaultCategory),
                 ),
                 forMember(
                     (d) => d.mb,
@@ -115,11 +120,11 @@ export class SabnzbdMapper extends AutomapperProfile {
                 ),
                 forMember(
                     (d) => d.cat,
-                    mapFrom((s) => s.category ?? 'tv'),
+                    mapFrom((s) => s.category ?? this.defaultCategory),
                 ),
                 forMember(
                     (d) => d.category,
-                    mapFrom((s) => s.category ?? 'tv'),
+                    mapFrom((s) => s.category ?? this.defaultCategory),
                 ),
                 forMember(
                     (d) => d.status,

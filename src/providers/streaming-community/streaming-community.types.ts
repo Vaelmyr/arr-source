@@ -87,6 +87,7 @@ export class StreamingCommunityReleaseDto {
     streamUrl: string;
     audioTracks?: HlsStreamAudioTrackDto[];
     subtitleTracks?: HlsStreamAudioTrackDto[];
+    muxedAudioLanguage?: string;
 }
 
 /**

@@ -1,13 +1,16 @@
 import { Logger } from '@nestjs/common';
 import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
+    ArrayNotEmpty,
     IsBoolean,
+    IsIn,
     IsInt,
     IsNotEmpty,
     IsOptional,
     IsPort,
     IsString,
     IsUrl,
+    Matches,
     Min,
     validateSync,
 } from 'class-validator';
@@ -62,6 +65,23 @@ export class EnvConfigDto {
     @IsString()
     @IsNotEmpty()
     DOWNLOAD_DIR?: string;
+
+    /**
+     * Number of downloads running at the same time.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    MAX_CONCURRENT_DOWNLOADS: number = 1;
+
+    /**
+     * SABnzbd categories exposed to Sonarr/Radarr, comma-separated
+     * (e.g. `tv,movies`). The first one is used when a download has none.
+     */
+    @Transform(({ value }: { value: unknown }) => parseList(value))
+    @ArrayNotEmpty()
+    @Matches(/^[\w-]+$/, { each: true })
+    SABNZBD_CATEGORIES: string[] = ['tv'];
 
     /**
      * Number of HLS segments downloaded in parallel by each download.
@@ -143,11 +163,23 @@ export class EnvConfigDto {
      * TMDB API key (v3) or API Read Access Token (v4). When set, searches by
      * ID (tvdbid, imdbid, tmdbid) are enabled: the IDs are resolved to the
      * titles to search on the providers, and results are matched by ID.
+     * An empty value disables it, like a missing one.
      */
     @IsOptional()
+    @Transform(({ value }: { value: unknown }) =>
+        typeof value === 'string' && value.trim() === '' ? undefined : value,
+    )
     @IsString()
     @IsNotEmpty()
     TMDB_API_KEY?: string;
+
+    /**
+     * Language of the titles requested to TMDB, as `language-COUNTRY`
+     * (e.g. `it-IT`): it should match the language of the providers' titles.
+     * The country selects the alternative titles to search.
+     */
+    @Matches(/^[a-z]{2}-[A-Z]{2}$/)
+    TMDB_LANGUAGE: string = 'it-IT';
 
     /**
      * Base URL of the TMDB API.
@@ -162,10 +194,36 @@ export class EnvConfigDto {
     STREAMING_COMMUNITY_URL: string = 'https://streamingcommunityz.here';
 
     /**
+     * Locale of the StreamingCommunity pages (`it` or `en`): it sets the
+     * language of the titles and of the episode names.
+     */
+    @IsIn(['it', 'en'])
+    STREAMING_COMMUNITY_LOCALE: string = 'it';
+
+    /**
+     * ISO 639-2 code of the audio of the StreamingCommunity streams without
+     * separate audio tracks (audio inside the video), used in the release
+     * titles and in the downloaded files.
+     */
+    @Matches(/^[a-z]{3}$/)
+    STREAMING_COMMUNITY_AUDIO_LANGUAGE: string = 'ita';
+
+    /**
      * Base URL of VixCloud, the video host used by StreamingCommunity.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
     VIXCLOUD_URL: string = 'https://vixcloud.cc';
+}
+
+function parseList(value: unknown): unknown {
+    if (typeof value !== 'string') {
+        return value;
+    }
+
+    return value
+        .split(',')
+        .map((item) => item.trim())
+        .filter((item) => item !== '');
 }
 
 function parseBoolean(value: unknown): unknown {

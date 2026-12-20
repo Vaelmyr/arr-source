@@ -46,6 +46,9 @@ export class StreamingCommunityProvider extends BaseProvider {
     /** Sent to VixCloud, which only serves its embeds to the embedding site. */
     private readonly referer: string;
 
+    /** Language of the streams without separate audio tracks. */
+    private readonly audioLanguage: string;
+
     /** Maximum number of parallel requests to the site during a search. */
     private readonly searchConcurrency: number;
 
@@ -63,6 +66,9 @@ export class StreamingCommunityProvider extends BaseProvider {
 
         const baseUrl = config.getOrThrow<string>('STREAMING_COMMUNITY_URL');
         this.referer = `${new URL(baseUrl).origin}/`;
+        this.audioLanguage = config.getOrThrow<string>(
+            'STREAMING_COMMUNITY_AUDIO_LANGUAGE',
+        );
 
         this.searchConcurrency =
             config.getOrThrow<number>('SEARCH_CONCURRENCY');
@@ -379,10 +385,11 @@ export class StreamingCommunityProvider extends BaseProvider {
                 return [];
             }
 
-            const hlsStreams = await this.vixcloudExtractor.extract(
-                streamingServer,
-                { referer: this.referer },
-            );
+            const hlsStreams = (
+                await this.vixcloudExtractor.extract(streamingServer, {
+                    referer: this.referer,
+                })
+            ).map((stream) => this.withMuxedAudioLanguage(stream));
 
             this.logger.debug(
                 `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
@@ -425,6 +432,7 @@ export class StreamingCommunityProvider extends BaseProvider {
                 streamUrl: stream.url,
                 audioTracks: stream.audioTracks,
                 subtitleTracks: stream.subtitleTracks,
+                muxedAudioLanguage: stream.muxedAudioLanguage,
             }));
         } catch (error) {
             this.logger.warn(
@@ -476,10 +484,12 @@ export class StreamingCommunityProvider extends BaseProvider {
             return;
         }
 
-        const hlsStreams = await this.vixcloudExtractor.extract(
-            streamingServer,
-            { referer: this.referer, signal },
-        );
+        const hlsStreams = (
+            await this.vixcloudExtractor.extract(streamingServer, {
+                referer: this.referer,
+                signal,
+            })
+        ).map((stream) => this.withMuxedAudioLanguage(stream));
 
         this.logger.debug(
             `Extracted HLS streams for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
@@ -503,6 +513,21 @@ export class StreamingCommunityProvider extends BaseProvider {
         );
 
         return matchingStream;
+    }
+
+    /**
+     * Set the audio language of a stream without separate audio tracks:
+     * the audio is inside the video, and its playlist doesn't declare it.
+     */
+    private withMuxedAudioLanguage(stream: HlsStreamDto): HlsStreamDto {
+        if (stream.audioTracks?.length) {
+            return stream;
+        }
+
+        return {
+            ...stream,
+            muxedAudioLanguage: this.audioLanguage,
+        };
     }
 
     protected override matchesByTitle(

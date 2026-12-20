@@ -88,12 +88,12 @@ export class SabnzbdService {
                     history_retention_number: 0,
                 },
 
-                categories: [
-                    {
-                        name: 'tv',
-                        dir: 'tv',
-                    },
-                ],
+                categories: this.config
+                    .getOrThrow<string[]>('SABNZBD_CATEGORIES')
+                    .map((category) => ({
+                        name: category,
+                        dir: category,
+                    })),
 
                 sorters: [],
             },

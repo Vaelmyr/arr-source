@@ -1,5 +1,6 @@
 import { HttpService } from '@nestjs/axios';
 import { Injectable } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { firstValueFrom, map } from 'rxjs';
 import * as cheerio from 'cheerio';
 import {
@@ -12,11 +13,21 @@ import {
 
 @Injectable()
 export class StreamingCommunityClient {
-    constructor(private readonly http: HttpService) {}
+    /** Locale of the pages, from `STREAMING_COMMUNITY_LOCALE`. */
+    private readonly locale: StreamingCommunityLocale;
+
+    constructor(
+        private readonly http: HttpService,
+        config: ConfigService,
+    ) {
+        this.locale = config.getOrThrow<StreamingCommunityLocale>(
+            'STREAMING_COMMUNITY_LOCALE',
+        );
+    }
 
     public async search(
         query: string,
-        locale = StreamingCommunityLocale.IT,
+        locale = this.locale,
     ): Promise<StreamingCommunitySearchResponseDto> {
         const { data } = await firstValueFrom(
             this.http.get<StreamingCommunitySearchResponseDto>(
@@ -38,7 +49,7 @@ export class StreamingCommunityClient {
     public async getSeason(
         mediaId: string,
         seasonNumber: number,
-        locale = StreamingCommunityLocale.IT,
+        locale = this.locale,
     ): Promise<StreamingCommunitySeasonDto> {
         const parsedPage = await firstValueFrom(
             this.http
@@ -69,7 +80,7 @@ export class StreamingCommunityClient {
      */
     public async getTitle(
         mediaId: string,
-        locale = StreamingCommunityLocale.IT,
+        locale = this.locale,
     ): Promise<StreamingCommunityMediaDto> {
         const parsedPage = await firstValueFrom(
             this.http
@@ -96,7 +107,7 @@ export class StreamingCommunityClient {
      * the ones on top are those with new episodes.
      */
     public async getRecentlyAiredTvShows(
-        locale = StreamingCommunityLocale.IT,
+        locale = this.locale,
     ): Promise<StreamingCommunityMediaDto[]> {
         const parsedPage = await firstValueFrom(
             this.http
@@ -126,7 +137,7 @@ export class StreamingCommunityClient {
         titleId: string,
         episodeId: number | string,
         signal?: AbortSignal,
-        locale = StreamingCommunityLocale.IT,
+        locale = this.locale,
     ): Promise<string> {
         const iframeSrc = await firstValueFrom(
             this.http

@@ -158,6 +158,13 @@ export class FfmpegMuxer {
         } else {
             // Audio muxed in the video playlist.
             args.push('-map', '0:a?');
+
+            if (stream.muxedAudioLanguage) {
+                args.push(
+                    '-metadata:s:a',
+                    `language=${stream.muxedAudioLanguage}`,
+                );
+            }
         }
 
         subtitleTracks.forEach((_track, index) => {
