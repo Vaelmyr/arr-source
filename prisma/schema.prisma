@@ -43,3 +43,14 @@ enum DownloadStatus {
   COMPLETED
   FAILED
 }
+
+/// Cached responses of the requests to external sites (providers, TMDB).
+model CacheEntry {
+  key       String   @id
+  /// JSON-encoded value.
+  value     String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  @@index([expiresAt])
+}

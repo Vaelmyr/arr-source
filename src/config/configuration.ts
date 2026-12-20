@@ -142,6 +142,78 @@ export class EnvConfigDto {
     @Min(1)
     SEARCH_CONCURRENCY: number = 4;
 
+    // How long the responses of the sites are cached, in seconds, by kind
+    // (`0` disables the cache of that kind). Downloads never use the cache:
+    // they always resolve a fresh stream.
+
+    /** Search results of the provider sites. */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_SEARCH_TTL_SECONDS: number = 3600;
+
+    /** Title pages (IDs and original name of a media). */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_TITLE_TTL_SECONDS: number = 86400;
+
+    /** Season pages (episode lists): new episodes show up at most this late. */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_SEASON_TTL_SECONDS: number = 900;
+
+    /** Latest releases of the sites, for the RSS feed. */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_LATEST_TTL_SECONDS: number = 600;
+
+    /** Streams of an episode (qualities, audio and subtitle tracks). */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_EPISODE_TTL_SECONDS: number = 21600;
+
+    /** TMDB responses (IDs and titles). */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    CACHE_METADATA_TTL_SECONDS: number = 86400;
+
+    /**
+     * Maximum number of requests to the same site at a time, shared by all
+     * the searches and downloads.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    SITE_MAX_CONCURRENT_REQUESTS: number = 2;
+
+    /**
+     * Minimum time between the start of two requests to the same site, in
+     * milliseconds, plus a random delay up to `SITE_REQUEST_JITTER_MS`.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    SITE_REQUEST_INTERVAL_MS: number = 200;
+
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    SITE_REQUEST_JITTER_MS: number = 200;
+
+    /**
+     * How long to stop sending requests to a site after it answers 403, 429
+     * or 503 (blocked or rate limited), in seconds. A longer `Retry-After` wins.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    SITE_COOLDOWN_SECONDS: number = 300;
+
     /**
      * Number of recently aired TV shows included in a browse search
      * (the RSS feed requested by Sonarr without a query).

@@ -1,4 +1,5 @@
 import { HttpService } from '@nestjs/axios';
+import { SiteThrottleService } from '../../throttle/site-throttle.service.js';
 import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom, map } from 'rxjs';
@@ -25,7 +26,10 @@ export class VixcloudExtractor {
     constructor(
         private readonly http: HttpService,
         config: ConfigService,
+        throttle: SiteThrottleService,
     ) {
+        throttle.attach(this.http.axiosRef);
+
         this.BASE_URL = new URL(
             config.getOrThrow<string>('VIXCLOUD_URL'),
         ).origin;

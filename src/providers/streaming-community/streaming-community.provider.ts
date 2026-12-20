@@ -23,6 +23,7 @@ import { HlsStreamDto } from '../../extractors/extractors.types.js';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { buildEpisodeTag } from '../providers.utils.js';
+import { CacheService } from '../../cache/cache.service.js';
 
 /**
  * Search results to check by ID (one title page each) in a search by ID.
@@ -56,10 +57,23 @@ export class StreamingCommunityProvider extends BaseProvider {
     private readonly browseSeriesLimit: number;
     private readonly browseEpisodesPerSeries: number;
 
+    /** Locale of the pages: part of the cache keys, as it changes the titles. */
+    private readonly locale: string;
+
+    /** How long each kind of response of the site is cached, in seconds. */
+    private readonly cacheTtl: {
+        search: number;
+        title: number;
+        season: number;
+        latest: number;
+        episode: number;
+    };
+
     constructor(
         @InjectMapper() private readonly mapper: Mapper,
         private readonly client: StreamingCommunityClient,
         private readonly vixcloudExtractor: VixcloudExtractor,
+        private readonly cache: CacheService,
         config: ConfigService,
     ) {
         super();
@@ -69,6 +83,15 @@ export class StreamingCommunityProvider extends BaseProvider {
         this.audioLanguage = config.getOrThrow<string>(
             'STREAMING_COMMUNITY_AUDIO_LANGUAGE',
         );
+        this.locale = config.getOrThrow<string>('STREAMING_COMMUNITY_LOCALE');
+
+        this.cacheTtl = {
+            search: config.getOrThrow<number>('CACHE_SEARCH_TTL_SECONDS'),
+            title: config.getOrThrow<number>('CACHE_TITLE_TTL_SECONDS'),
+            season: config.getOrThrow<number>('CACHE_SEASON_TTL_SECONDS'),
+            latest: config.getOrThrow<number>('CACHE_LATEST_TTL_SECONDS'),
+            episode: config.getOrThrow<number>('CACHE_EPISODE_TTL_SECONDS'),
+        };
 
         this.searchConcurrency =
             config.getOrThrow<number>('SEARCH_CONCURRENCY');
@@ -135,7 +158,15 @@ export class StreamingCommunityProvider extends BaseProvider {
         const responses = await Promise.all(
             queries.map(async (query) => {
                 try {
-                    return (await limit(() => this.client.search(query))).data;
+                    return await this.cache.get(
+                        this.cacheKey('search', query.toLowerCase()),
+                        this.cacheTtl.search,
+                        () =>
+                            limit(
+                                async () =>
+                                    (await this.client.search(query)).data,
+                            ),
+                    );
                 } catch (error) {
                     this.logger.warn(
                         `Could not search '${query}' on StreamingCommunity: ${String(error)}`,
@@ -205,8 +236,10 @@ export class StreamingCommunityProvider extends BaseProvider {
         return Promise.all(
             media.map(async (item) => {
                 try {
-                    const title = await limit(() =>
-                        this.client.getTitle(item.id),
+                    const title = await this.cache.get(
+                        this.cacheKey('title', item.id),
+                        this.cacheTtl.title,
+                        () => limit(() => this.client.getTitle(item.id)),
                     );
 
                     return this.mapper.map(
@@ -232,7 +265,11 @@ export class StreamingCommunityProvider extends BaseProvider {
         limit: Limiter,
     ): Promise<StreamingCommunityReleaseDto[]> {
         const tvShows = (
-            await limit(() => this.client.getRecentlyAiredTvShows())
+            await this.cache.get(
+                this.cacheKey('latest'),
+                this.cacheTtl.latest,
+                () => limit(() => this.client.getRecentlyAiredTvShows()),
+            )
         )
             .filter(
                 (tvShow) =>
@@ -315,8 +352,10 @@ export class StreamingCommunityProvider extends BaseProvider {
         let season: StreamingCommunitySeasonDto;
 
         try {
-            season = await limit(() =>
-                this.client.getSeason(item.id, seasonNumber),
+            season = await this.cache.get(
+                this.cacheKey('season', item.id, seasonNumber),
+                this.cacheTtl.season,
+                () => limit(() => this.client.getSeason(item.id, seasonNumber)),
             );
         } catch (error) {
             this.logger.warn(
@@ -368,32 +407,12 @@ export class StreamingCommunityProvider extends BaseProvider {
         episode: StreamingCommunityEpisodeDto,
     ): Promise<StreamingCommunityReleaseDto[]> {
         try {
-            const streamingServer = await this.client.getEpisodeVideoServer(
-                item.id,
-                episode.id,
-            );
-
-            this.logger.debug(
-                `Fetched streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                streamingServer,
-            );
-
-            if (!this.vixcloudExtractor.canHandle(streamingServer)) {
-                this.logger.error(
-                    `Unsupported streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}: ${streamingServer}`,
-                );
-                return [];
-            }
-
-            const hlsStreams = (
-                await this.vixcloudExtractor.extract(streamingServer, {
-                    referer: this.referer,
-                })
-            ).map((stream) => this.withMuxedAudioLanguage(stream));
-
-            this.logger.debug(
-                `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                JSON.stringify(hlsStreams, null, 2),
+            // Only the qualities and tracks matter here: the URLs of the
+            // streams expire, but downloads resolve fresh ones.
+            const hlsStreams = await this.cache.get(
+                this.cacheKey('episode', item.id, episode.id),
+                this.cacheTtl.episode,
+                () => this.extractEpisodeStreams(item.id, episode.id),
             );
 
             const publishedAt = new Date(
@@ -466,34 +485,11 @@ export class StreamingCommunityProvider extends BaseProvider {
             `Resolving download for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
         );
 
-        const streamingServer = await this.client.getEpisodeVideoServer(
+        // Never cached: the stream URLs are signed and expire.
+        const hlsStreams = await this.extractEpisodeStreams(
             downloadRefData.titleId,
             downloadRefData.episodeId,
             signal,
-        );
-
-        this.logger.debug(
-            `Fetched streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
-            streamingServer,
-        );
-
-        if (!this.vixcloudExtractor.canHandle(streamingServer)) {
-            this.logger.error(
-                `Unsupported streaming server for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}: ${streamingServer}`,
-            );
-            return;
-        }
-
-        const hlsStreams = (
-            await this.vixcloudExtractor.extract(streamingServer, {
-                referer: this.referer,
-                signal,
-            })
-        ).map((stream) => this.withMuxedAudioLanguage(stream));
-
-        this.logger.debug(
-            `Extracted HLS streams for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
-            JSON.stringify(hlsStreams, null, 2),
         );
 
         const matchingStream = hlsStreams.find(
@@ -513,6 +509,51 @@ export class StreamingCommunityProvider extends BaseProvider {
         );
 
         return matchingStream;
+    }
+
+    /**
+     * Get the HLS streams of an episode (one per quality) from its video
+     * server, with the audio language of the streams without audio tracks.
+     *
+     * @throws An error if the video server isn't supported.
+     */
+    private async extractEpisodeStreams(
+        titleId: StreamingCommunityDownloadRefDataDto['titleId'],
+        episodeId: StreamingCommunityDownloadRefDataDto['episodeId'],
+        signal?: AbortSignal,
+    ): Promise<HlsStreamDto[]> {
+        const streamingServer = await this.client.getEpisodeVideoServer(
+            titleId,
+            episodeId,
+            signal,
+        );
+
+        if (!this.vixcloudExtractor.canHandle(streamingServer)) {
+            throw new Error(
+                `Unsupported streaming server for TitleId=${titleId}, EpisodeId=${episodeId}: ${streamingServer}`,
+            );
+        }
+
+        const hlsStreams = (
+            await this.vixcloudExtractor.extract(streamingServer, {
+                referer: this.referer,
+                signal,
+            })
+        ).map((stream) => this.withMuxedAudioLanguage(stream));
+
+        this.logger.debug(
+            `Extracted HLS streams for TitleId=${titleId}, EpisodeId=${episodeId}`,
+            JSON.stringify(hlsStreams, null, 2),
+        );
+
+        return hlsStreams;
+    }
+
+    /**
+     * Key of a cached response of the site, e.g. `streaming-community:it:season:123-slug:2`.
+     */
+    private cacheKey(kind: string, ...parts: Array<string | number>): string {
+        return [this.id, this.locale, kind, ...parts].join(':');
     }
 
     /**

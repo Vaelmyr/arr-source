@@ -1,6 +1,7 @@
 import { HttpService } from '@nestjs/axios';
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
+import { SiteThrottleService } from '../../throttle/site-throttle.service.js';
 import { firstValueFrom, map } from 'rxjs';
 import * as cheerio from 'cheerio';
 import {
@@ -19,7 +20,10 @@ export class StreamingCommunityClient {
     constructor(
         private readonly http: HttpService,
         config: ConfigService,
+        throttle: SiteThrottleService,
     ) {
+        throttle.attach(this.http.axiosRef);
+
         this.locale = config.getOrThrow<StreamingCommunityLocale>(
             'STREAMING_COMMUNITY_LOCALE',
         );

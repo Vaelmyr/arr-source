@@ -3,15 +3,13 @@ import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 import { SearchMediaType } from '../search/search.types.js';
+import { CacheService } from '../cache/cache.service.js';
 import {
     TmdbExternalIdsDto,
     TmdbFindResponseDto,
     TmdbMovieDetailsDto,
     TmdbTvDetailsDto,
 } from './tmdb.types.js';
-
-/** Metadata change rarely: keep resolved IDs and titles for a day. */
-const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 
 /**
  * Client for The Movie Database (TMDB), used to turn the IDs sent by
@@ -30,13 +28,12 @@ export class TmdbClient {
     private readonly language: string;
     private readonly country: string;
 
-    private readonly cache = new Map<
-        string,
-        { value: unknown; expiresAt: number }
-    >();
+    /** How long the TMDB responses are cached, in seconds. */
+    private readonly cacheTtl: number;
 
     constructor(
         private readonly http: HttpService,
+        private readonly cache: CacheService,
         config: ConfigService,
     ) {
         // `ConfigService` falls back to `process.env` for a value validated as
@@ -44,6 +41,7 @@ export class TmdbClient {
         this.apiKey = config.get<string>('TMDB_API_KEY') || undefined;
         this.language = config.getOrThrow<string>('TMDB_LANGUAGE');
         this.country = this.language.split('-')[1];
+        this.cacheTtl = config.getOrThrow<number>('CACHE_METADATA_TTL_SECONDS');
     }
 
     public get isEnabled(): boolean {
@@ -175,18 +173,11 @@ export class TmdbClient {
         return data;
     }
 
-    private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
-        const entry = this.cache.get(key);
-
-        if (entry && entry.expiresAt > Date.now()) {
-            return entry.value as T;
-        }
-
-        const value = await load();
-        this.cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
-
-        this.logger.debug(`Cached TMDB response for '${key}'`);
-
-        return value;
+    private cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+        return this.cache.get(
+            `tmdb:${this.language}:${key}`,
+            this.cacheTtl,
+            load,
+        );
     }
 }

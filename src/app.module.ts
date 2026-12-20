@@ -10,6 +10,8 @@ import { ProvidersModule } from './providers/providers.module.js';
 import { SabnzbdModule } from './sabnzbd/sabnzbd.module.js';
 import { DownloadModule } from './download/download.module.js';
 import { PrismaModule } from './prisma/prisma.module.js';
+import { CacheModule } from './cache/cache.module.js';
+import { ThrottleModule } from './throttle/throttle.module.js';
 
 @Module({
     imports: [
@@ -25,6 +27,8 @@ import { PrismaModule } from './prisma/prisma.module.js';
         }),
         EventEmitterModule.forRoot(),
         PrismaModule,
+        CacheModule,
+        ThrottleModule,
         NewznabModule,
         SabnzbdModule,
         SearchModule,
