@@ -13,7 +13,10 @@ import {
 export enum SabnzbdApiMode {
     VERSION = 'version',
     GET_CONFIG = 'get_config',
+    GET_CATS = 'get_cats',
+    SERVER_STATS = 'server_stats',
     ADD_FILE = 'addfile',
+    ADD_URL = 'addurl',
     QUEUE = 'queue',
     HISTORY = 'history',
     RETRY = 'retry',
@@ -41,7 +44,10 @@ export enum SabnzbdQueuePriority {
 export type SabnzbdApiQuery =
     | SabnzbdVersionQueryDto
     | SabnzbdGetConfigQueryDto
+    | SabnzbdGetCatsQueryDto
+    | SabnzbdServerStatsQueryDto
     | SabnzbdAddFileQueryDto
+    | SabnzbdAddUrlQueryDto
     | SabnzbdQueueQueryDto
     | SabnzbdQueueDeleteQueryDto
     | SabnzbdQueuePauseQueryDto
@@ -68,6 +74,38 @@ export class SabnzbdVersionResponseDto {
 
 export class SabnzbdGetConfigQueryDto extends SabnzbdBaseQueryDto {
     declare mode: SabnzbdApiMode.GET_CONFIG;
+}
+
+/**
+ * `mode=get_cats`: list the categories.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api
+ */
+export class SabnzbdGetCatsQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.GET_CATS;
+}
+
+/**
+ * `mode=server_stats`: the downloaded bytes.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api
+ */
+export class SabnzbdServerStatsQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.SERVER_STATS;
+}
+
+export class SabnzbdServerStatsResponseDto {
+    /** Bytes downloaded today, this week (from Monday), this month and ever. */
+    day: number;
+    week: number;
+    month: number;
+    total: number;
+
+    /** Per Usenet server: none here. */
+    servers: Record<string, never>;
+}
+
+export class SabnzbdGetCatsResponseDto {
+    /** `*` (the default category) first, then the configured ones. */
+    categories: string[];
 }
 
 export class SabnzbdGetConfigResponseDto {
@@ -103,9 +141,10 @@ export class SabnzbdGetConfigResponseDto {
     };
 }
 
-export class SabnzbdAddFileQueryDto extends SabnzbdBaseQueryDto {
-    declare mode: SabnzbdApiMode.ADD_FILE;
-
+/**
+ * Parameters shared by `mode=addfile` and `mode=addurl`.
+ */
+export class SabnzbdAddQueryDto extends SabnzbdBaseQueryDto {
     @IsOptional()
     @IsString()
     @MaxLength(64)
@@ -116,6 +155,22 @@ export class SabnzbdAddFileQueryDto extends SabnzbdBaseQueryDto {
     @Min(-100)
     @Max(2)
     priority: number = -100;
+}
+
+export class SabnzbdAddFileQueryDto extends SabnzbdAddQueryDto {
+    declare mode: SabnzbdApiMode.ADD_FILE;
+}
+
+/**
+ * `mode=addurl`: add an NZB by URL, given in `name`.
+ */
+export class SabnzbdAddUrlQueryDto extends SabnzbdAddQueryDto {
+    declare mode: SabnzbdApiMode.ADD_URL;
+
+    @IsString()
+    @IsNotEmpty()
+    @MaxLength(8192)
+    declare name: string;
 }
 
 export class SabnzbdAddFileResponseDto {

@@ -13,6 +13,8 @@ import {
     SabnzbdAddFileResponseDto,
     SabnzbdApiMode,
     SabnzbdGetConfigResponseDto,
+    SabnzbdGetCatsResponseDto,
+    SabnzbdServerStatsResponseDto,
     SabnzbdHistoryResponseDto,
     SabnzbdHistoryDeleteResponseDto,
     SabnzbdQueueResponseDto,
@@ -47,6 +49,9 @@ export class SabnzbdController {
     ): Promise<
         | SabnzbdVersionResponseDto
         | SabnzbdGetConfigResponseDto
+        | SabnzbdGetCatsResponseDto
+        | SabnzbdServerStatsResponseDto
+        | SabnzbdAddFileResponseDto
         | SabnzbdQueueResponseDto
         | SabnzbdQueueDeleteResponseDto
         | SabnzbdQueuePauseResponseDto
@@ -56,7 +61,7 @@ export class SabnzbdController {
         | SabnzbdHistoryDeleteResponseDto
     > {
         this.logger.debug(
-            `Received GET API request: ${JSON.stringify(omit(query, ['apikey']))}`,
+            `Received GET API request: ${this.formatQuery(query)}`,
         );
 
         // Raw `name` action: the typed DTOs only model the supported ones,
@@ -68,6 +73,12 @@ export class SabnzbdController {
                 return this.sabnzbdService.version();
             case SabnzbdApiMode.GET_CONFIG:
                 return this.sabnzbdService.getConfig();
+            case SabnzbdApiMode.GET_CATS:
+                return this.sabnzbdService.getCats();
+            case SabnzbdApiMode.SERVER_STATS:
+                return this.sabnzbdService.serverStats();
+            case SabnzbdApiMode.ADD_URL:
+                return this.sabnzbdService.addUrl(query);
             case SabnzbdApiMode.PAUSE:
                 return this.sabnzbdService.pauseAll();
             case SabnzbdApiMode.RESUME:
@@ -122,7 +133,7 @@ export class SabnzbdController {
         @UploadedFile() file?: Express.Multer.File,
     ): Promise<SabnzbdAddFileResponseDto> {
         this.logger.debug(
-            `Received POST API request: ${JSON.stringify(omit(query, ['apikey']))}`,
+            `Received POST API request: ${this.formatQuery(query)}`,
             file,
         );
 
@@ -132,5 +143,16 @@ export class SabnzbdController {
             default:
                 throw new Error(`Unsupported SABnzbd API mode: ${query.mode}`);
         }
+    }
+
+    /**
+     * The query, for the logs, without the API key: neither its own nor the
+     * ones inside URL values (e.g. the NZB URL of `addurl`).
+     */
+    private formatQuery(query: SabnzbdApiQuery): string {
+        return JSON.stringify(omit(query, ['apikey'])).replace(
+            /(apikey=)[^&"]*/gi,
+            '$1***',
+        );
     }
 }

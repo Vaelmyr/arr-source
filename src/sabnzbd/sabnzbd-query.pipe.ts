@@ -8,9 +8,19 @@ import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import {
     SabnzbdAddFileQueryDto,
+    type SabnzbdAddQueryDto,
+    SabnzbdAddUrlQueryDto,
     SabnzbdApiMode,
     type SabnzbdApiQuery,
 } from './sabnzbd.types.js';
+
+/** The query DTOs validated by mode. */
+const VALIDATED_QUERIES: Partial<
+    Record<SabnzbdApiMode, new () => SabnzbdAddQueryDto>
+> = {
+    [SabnzbdApiMode.ADD_FILE]: SabnzbdAddFileQueryDto,
+    [SabnzbdApiMode.ADD_URL]: SabnzbdAddUrlQueryDto,
+};
 
 @Injectable()
 export class SabnzbdQueryPipe implements PipeTransform {
@@ -20,24 +30,20 @@ export class SabnzbdQueryPipe implements PipeTransform {
         }
 
         const query = value as SabnzbdApiQuery;
+        const queryClass = VALIDATED_QUERIES[query.mode];
 
-        switch (query.mode) {
-            case SabnzbdApiMode.ADD_FILE: {
-                const queryInstance = plainToInstance(
-                    SabnzbdAddFileQueryDto,
-                    query,
-                );
-
-                if (validateSync(queryInstance).length > 0) {
-                    throw new BadRequestException(
-                        'Invalid SABnzbd API query parameters',
-                    );
-                }
-
-                return queryInstance;
-            }
-            default:
-                return query;
+        if (!queryClass) {
+            return query;
         }
+
+        const queryInstance = plainToInstance(queryClass, query);
+
+        if (validateSync(queryInstance).length > 0) {
+            throw new BadRequestException(
+                'Invalid SABnzbd API query parameters',
+            );
+        }
+
+        return queryInstance;
     }
 }

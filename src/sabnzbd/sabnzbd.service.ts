@@ -2,9 +2,13 @@ import { BadRequestException, Injectable, Logger } from '@nestjs/common';
 import { create } from 'xmlbuilder2';
 import {
     type SabnzbdAddFileQueryDto,
+    type SabnzbdAddUrlQueryDto,
+    type SabnzbdAddQueryDto,
     type SabnzbdVersionResponseDto,
     type SabnzbdUploadedFileXmlObject,
     type SabnzbdGetConfigResponseDto,
+    type SabnzbdGetCatsResponseDto,
+    type SabnzbdServerStatsResponseDto,
     type SabnzbdAddFileResponseDto,
     type SabnzbdQueueResponseDto,
     type SabnzbdQueueDeleteQueryDto,
@@ -110,6 +114,76 @@ export class SabnzbdService {
     }
 
     /**
+     * List the categories: `*` (the default one) and the configured ones.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    getCats(): SabnzbdGetCatsResponseDto {
+        return {
+            categories: [
+                '*',
+                ...this.config.getOrThrow<string[]>('SABNZBD_CATEGORIES'),
+            ],
+        };
+    }
+
+    /**
+     * Get the bytes downloaded today, this week, this month and in total.
+     * Each download counts on the day it completed (or was last updated, if
+     * not completed); the deleted ones are no longer counted.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    async serverStats(): Promise<SabnzbdServerStatsResponseDto> {
+        const downloads = await this.prisma.download.findMany({
+            select: {
+                downloadedBytes: true,
+                completedAt: true,
+                updatedAt: true,
+            },
+            where: { downloadedBytes: { gt: 0 } },
+        });
+
+        const now = new Date();
+        const dayStart = new Date(
+            now.getFullYear(),
+            now.getMonth(),
+            now.getDate(),
+        );
+        // From Monday.
+        const weekStart = new Date(dayStart);
+        weekStart.setDate(dayStart.getDate() - ((dayStart.getDay() + 6) % 7));
+        const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+
+        const stats: SabnzbdServerStatsResponseDto = {
+            day: 0,
+            week: 0,
+            month: 0,
+            total: 0,
+            servers: {},
+        };
+
+        for (const download of downloads) {
+            const bytes = Number(download.downloadedBytes);
+            const at = download.completedAt ?? download.updatedAt;
+
+            stats.total += bytes;
+
+            if (at >= monthStart) {
+                stats.month += bytes;
+            }
+
+            if (at >= weekStart) {
+                stats.week += bytes;
+            }
+
+            if (at >= dayStart) {
+                stats.day += bytes;
+            }
+        }
+
+        return stats;
+    }
+
+    /**
      * Add NZB by file upload
      * @see https://sabnzbd.org/wiki/configuration/5.1/api#addfile
      */
@@ -140,7 +214,49 @@ export class SabnzbdService {
             );
         }
 
-        const downloadRef = parsedXml.nzb.head.meta['#'];
+        return this.addDownload(parsedXml.nzb.head.meta['#'], query);
+    }
+
+    /**
+     * Add NZB by URL. The URL is always one of our NZB links
+     * (`/newznab/api?t=get&id=<download ref>`), and the NZB holds just that
+     * download reference: it is read from the URL, which is never fetched.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api#addurl
+     */
+    async addUrl(
+        query: SabnzbdAddUrlQueryDto,
+    ): Promise<SabnzbdAddFileResponseDto> {
+        let url: URL;
+
+        try {
+            url = new URL(query.name);
+        } catch {
+            throw new BadRequestException('Invalid NZB URL');
+        }
+
+        const downloadRef = url.searchParams.get('id');
+
+        if (
+            !url.pathname.endsWith('/newznab/api') ||
+            url.searchParams.get('t') !== 'get' ||
+            !downloadRef
+        ) {
+            throw new BadRequestException(
+                'Unsupported NZB URL: only the NZB links of this indexer can be added',
+            );
+        }
+
+        return this.addDownload(downloadRef, query);
+    }
+
+    /**
+     * Queue a download from its download reference (base64-encoded JSON),
+     * as found in the NZB files and links of this indexer.
+     */
+    private async addDownload(
+        downloadRef: string,
+        query: SabnzbdAddQueryDto,
+    ): Promise<SabnzbdAddFileResponseDto> {
         let parsedDownloadRef: unknown;
 
         try {
@@ -149,7 +265,7 @@ export class SabnzbdService {
             );
         } catch {
             throw new BadRequestException(
-                'Invalid NZB file: X-Private-Download-Ref meta tag is not a valid base64-encoded JSON string',
+                'Invalid NZB download reference: not a valid base64-encoded JSON string',
             );
         }
 
