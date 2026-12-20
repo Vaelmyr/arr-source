@@ -114,6 +114,15 @@ export class EnvConfigDto {
     DOWNLOAD_MUX_STALL_TIMEOUT_SECONDS: number = 60;
 
     /**
+     * Maximum number of parallel requests a provider sends to its site during
+     * a search (e.g. to resolve the episodes of a season).
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    SEARCH_CONCURRENCY: number = 4;
+
+    /**
      * Base URL of StreamingCommunity, whose domain changes from time to time.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

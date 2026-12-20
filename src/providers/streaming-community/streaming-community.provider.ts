@@ -10,8 +10,10 @@ import {
     StreamingCommunityReleaseDto,
     StreamingCommunityDownloadRefDto,
     StreamingCommunitySeasonDto,
+    StreamingCommunityEpisodeDto,
     StreamingCommunityDownloadRefDataDto,
 } from './streaming-community.types.js';
+import { createLimiter, type Limiter } from '../../common/concurrency.utils.js';
 import type { SearchRequestDto } from '../../search/search.types.js';
 import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.js';
 import { HlsStreamDto } from '../../extractors/extractors.types.js';
@@ -35,6 +37,9 @@ export class StreamingCommunityProvider extends BaseProvider {
     /** Sent to VixCloud, which only serves its embeds to the embedding site. */
     private readonly referer: string;
 
+    /** Maximum number of parallel requests to the site during a search. */
+    private readonly searchConcurrency: number;
+
     constructor(
         @InjectMapper() private readonly mapper: Mapper,
         private readonly client: StreamingCommunityClient,
@@ -45,6 +50,9 @@ export class StreamingCommunityProvider extends BaseProvider {
 
         const baseUrl = config.getOrThrow<string>('STREAMING_COMMUNITY_URL');
         this.referer = `${new URL(baseUrl).origin}/`;
+
+        this.searchConcurrency =
+            config.getOrThrow<number>('SEARCH_CONCURRENCY');
     }
 
     public async search(
@@ -69,143 +77,15 @@ export class StreamingCommunityProvider extends BaseProvider {
             `Found ${media.length} matching media on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
         );
 
-        const releases: StreamingCommunityReleaseDto[] = [];
+        // Shared by the whole search, so that the requests to the site are
+        // limited overall, however many media and episodes match.
+        const limit = createLimiter(this.searchConcurrency);
 
-        for (const item of media) {
-            if (item.type === 'tv' && request.seasonNumber !== undefined) {
-                let season: StreamingCommunitySeasonDto;
-
-                try {
-                    season = await this.client.getSeason(
-                        item.id,
-                        request.seasonNumber,
-                    );
-                } catch (error) {
-                    this.logger.warn(
-                        `Could not fetch season ${request.seasonNumber} for ${item.canonicalTitle}: ${String(error)}`,
-                    );
-                    continue;
-                }
-
-                if (!season || !Array.isArray(season.episodes)) {
-                    this.logger.warn(
-                        `Invalid season response for ${item.canonicalTitle}, season ${request.seasonNumber}`,
-                    );
-                    continue;
-                }
-
-                this.logger.debug(
-                    `Fetched season details for TV Show=${item.canonicalTitle}, Season=${season.number}`,
-                );
-
-                const episodesToFetch = (
-                    request.episodeNumber
-                        ? [
-                              season.episodes.find(
-                                  (ep) =>
-                                      Number(ep.number) ===
-                                      request.episodeNumber,
-                              ),
-                          ]
-                        : season.episodes
-                ).filter((episode) => episode !== undefined);
-
-                if (episodesToFetch.length === 0) {
-                    this.logger.warn(
-                        `No episodes found for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${request.episodeNumber}`,
-                    );
-                    continue;
-                }
-
-                for (const episode of episodesToFetch) {
-                    try {
-                        const streamingServer =
-                            await this.client.getEpisodeVideoServer(
-                                item.id,
-                                episode.id,
-                            );
-
-                        this.logger.debug(
-                            `Fetched streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                            streamingServer,
-                        );
-
-                        if (
-                            !this.vixcloudExtractor.canHandle(streamingServer)
-                        ) {
-                            this.logger.error(
-                                `Unsupported streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}: ${streamingServer}`,
-                            );
-                            continue;
-                        }
-
-                        const hlsStreams = await this.vixcloudExtractor.extract(
-                            streamingServer,
-                            { referer: this.referer },
-                        );
-
-                        this.logger.debug(
-                            `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
-                            JSON.stringify(hlsStreams, null, 2),
-                        );
-
-                        for (const stream of hlsStreams) {
-                            const publishedAt = new Date(
-                                episode.uploaded_at ??
-                                    episode.updated_at ??
-                                    episode.created_at ??
-                                    Date.now(),
-                            );
-
-                            releases.push({
-                                type: 'episode',
-
-                                id: `${item.id}:${season.id}:${episode.id}`,
-                                titleId: item.id,
-                                episodeId: episode.id,
-
-                                mediaTitle: item.canonicalTitle,
-                                episodeTitle:
-                                    episode.name ??
-                                    [
-                                        season.name,
-                                        buildEpisodeTag(
-                                            season.number,
-                                            episode.number,
-                                        ),
-                                    ]
-                                        .filter(Boolean)
-                                        .join('.'),
-
-                                seasonNumber: season.number,
-                                episodeNumber: episode.number,
-
-                                quality: stream.quality,
-
-                                publishedAt: Number.isFinite(
-                                    publishedAt.getTime(),
-                                )
-                                    ? publishedAt
-                                    : new Date(),
-
-                                streamUrl: stream.url,
-                                audioTracks: stream.audioTracks,
-                                subtitleTracks: stream.subtitleTracks,
-                            });
-                        }
-                    } catch (error) {
-                        this.logger.warn(
-                            `Could not fetch episode ${episode.number} for ${item.canonicalTitle}: ${String(error)}`,
-                        );
-                    }
-                }
-            } else if (item.type === 'movie') {
-                //TODO: Fetch movie details and map them to ProviderRelease[]
-                this.logger.warn(
-                    `Movie support is not yet implemented for StreamingCommunityProvider. Skipping movie: ${item.canonicalTitle}`,
-                );
-            }
-        }
+        const releases = (
+            await Promise.all(
+                media.map((item) => this.searchMedia(item, request, limit)),
+            )
+        ).flat();
 
         const output: Array<
             ProviderReleaseDto<StreamingCommunityDownloadRefDto>
@@ -221,6 +101,160 @@ export class StreamingCommunityProvider extends BaseProvider {
         );
 
         return output;
+    }
+
+    /**
+     * Get the releases of a matching media: the requested episode,
+     * or all the episodes of the requested season.
+     */
+    private async searchMedia(
+        item: ProviderMediaDto,
+        request: SearchRequestDto,
+        limit: Limiter,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        if (item.type === 'movie') {
+            //TODO: Fetch movie details and map them to ProviderRelease[]
+            this.logger.warn(
+                `Movie support is not yet implemented for StreamingCommunityProvider. Skipping movie: ${item.canonicalTitle}`,
+            );
+            return [];
+        }
+
+        if (item.type !== 'tv' || request.seasonNumber === undefined) {
+            return [];
+        }
+
+        const seasonNumber = request.seasonNumber;
+        let season: StreamingCommunitySeasonDto;
+
+        try {
+            season = await limit(() =>
+                this.client.getSeason(item.id, seasonNumber),
+            );
+        } catch (error) {
+            this.logger.warn(
+                `Could not fetch season ${seasonNumber} for ${item.canonicalTitle}: ${String(error)}`,
+            );
+            return [];
+        }
+
+        if (!season || !Array.isArray(season.episodes)) {
+            this.logger.warn(
+                `Invalid season response for ${item.canonicalTitle}, season ${seasonNumber}`,
+            );
+            return [];
+        }
+
+        this.logger.debug(
+            `Fetched season details for TV Show=${item.canonicalTitle}, Season=${season.number}`,
+        );
+
+        const episodes = (
+            request.episodeNumber
+                ? [
+                      season.episodes.find(
+                          (ep) => Number(ep.number) === request.episodeNumber,
+                      ),
+                  ]
+                : season.episodes
+        ).filter((episode) => episode !== undefined);
+
+        if (episodes.length === 0) {
+            this.logger.warn(
+                `No episodes found for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${request.episodeNumber}`,
+            );
+            return [];
+        }
+
+        return (
+            await Promise.all(
+                episodes.map((episode) =>
+                    limit(() => this.searchEpisode(item, season, episode)),
+                ),
+            )
+        ).flat();
+    }
+
+    /**
+     * Get the releases of an episode, one per available quality.
+     * Errors are logged, so that one episode doesn't fail the whole search.
+     */
+    private async searchEpisode(
+        item: ProviderMediaDto,
+        season: StreamingCommunitySeasonDto,
+        episode: StreamingCommunityEpisodeDto,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        try {
+            const streamingServer = await this.client.getEpisodeVideoServer(
+                item.id,
+                episode.id,
+            );
+
+            this.logger.debug(
+                `Fetched streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
+                streamingServer,
+            );
+
+            if (!this.vixcloudExtractor.canHandle(streamingServer)) {
+                this.logger.error(
+                    `Unsupported streaming server for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}: ${streamingServer}`,
+                );
+                return [];
+            }
+
+            const hlsStreams = await this.vixcloudExtractor.extract(
+                streamingServer,
+                { referer: this.referer },
+            );
+
+            this.logger.debug(
+                `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
+                JSON.stringify(hlsStreams, null, 2),
+            );
+
+            const publishedAt = new Date(
+                episode.uploaded_at ??
+                    episode.updated_at ??
+                    episode.created_at ??
+                    Date.now(),
+            );
+
+            return hlsStreams.map((stream): StreamingCommunityReleaseDto => ({
+                type: 'episode',
+
+                id: `${item.id}:${season.id}:${episode.id}`,
+                titleId: item.id,
+                episodeId: episode.id,
+
+                mediaTitle: item.canonicalTitle,
+                episodeTitle:
+                    episode.name ??
+                    [
+                        season.name,
+                        buildEpisodeTag(season.number, episode.number),
+                    ]
+                        .filter(Boolean)
+                        .join('.'),
+
+                seasonNumber: season.number,
+                episodeNumber: episode.number,
+
+                quality: stream.quality,
+
+                publishedAt: Number.isFinite(publishedAt.getTime())
+                    ? publishedAt
+                    : new Date(),
+
+                streamUrl: stream.url,
+                audioTracks: stream.audioTracks,
+                subtitleTracks: stream.subtitleTracks,
+            }));
+        } catch (error) {
+            this.logger.warn(
+                `Could not fetch episode ${episode.number} for ${item.canonicalTitle}: ${String(error)}`,
+            );
+            return [];
+        }
     }
 
     /**
