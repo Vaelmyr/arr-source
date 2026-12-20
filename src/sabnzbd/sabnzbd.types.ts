@@ -270,7 +270,8 @@ export class SabnzbdQueueSlotDto {
     timeelapsed: string;
     mb: string;
     mbleft: string;
-    percentage: number;
+    /** A string, as in SABnzbd: typed clients reject a number. */
+    percentage: string;
 }
 
 /**

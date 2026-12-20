@@ -84,11 +84,13 @@ export class SabnzbdMapper extends AutomapperProfile {
                 forMember(
                     (d) => d.percentage,
                     mapFrom((s) =>
-                        this.getPercentage(
-                            s.durationSeconds,
-                            s.processedSeconds,
-                            s.totalBytes,
-                            s.downloadedBytes,
+                        String(
+                            this.getPercentage(
+                                s.durationSeconds,
+                                s.processedSeconds,
+                                s.totalBytes,
+                                s.downloadedBytes,
+                            ),
                         ),
                     ),
                 ),
