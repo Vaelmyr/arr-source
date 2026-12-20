@@ -7,6 +7,7 @@ import {
     StreamingCommunitySearchResponseDto,
     StreamingCommunityPageJsonDto,
     StreamingCommunitySeasonDto,
+    StreamingCommunityMediaDto,
 } from './streaming-community.types.js';
 
 @Injectable()
@@ -50,10 +51,47 @@ export class StreamingCommunityClient {
                         responseType: 'text',
                     },
                 )
-                .pipe(map((html) => this.parsePage(html.data))),
+                .pipe(
+                    map((html) =>
+                        this.parsePage<{
+                            loadedSeason: StreamingCommunitySeasonDto;
+                        }>(html.data),
+                    ),
+                ),
         );
 
         return parsedPage.props.loadedSeason;
+    }
+
+    /**
+     * Get the TV shows of the archive, sorted by their last air date (newest first):
+     * the ones on top are those with new episodes.
+     */
+    public async getRecentlyAiredTvShows(
+        locale = StreamingCommunityLocale.IT,
+    ): Promise<StreamingCommunityMediaDto[]> {
+        const parsedPage = await firstValueFrom(
+            this.http
+                .get<string>(`/${locale}/archive`, {
+                    params: {
+                        type: 'tv',
+                        sort: 'last_air_date',
+                    },
+                    headers: {
+                        Accept: 'text/html',
+                    },
+                    responseType: 'text',
+                })
+                .pipe(
+                    map((html) =>
+                        this.parsePage<{
+                            titles?: StreamingCommunityMediaDto[];
+                        }>(html.data),
+                    ),
+                ),
+        );
+
+        return parsedPage.props.titles ?? [];
     }
 
     public async getEpisodeVideoServer(
@@ -80,7 +118,9 @@ export class StreamingCommunityClient {
         return iframeSrc;
     }
 
-    private parsePage(html: string): StreamingCommunityPageJsonDto {
+    private parsePage<TProps>(
+        html: string,
+    ): StreamingCommunityPageJsonDto<TProps> {
         const $ = cheerio.load(html);
 
         const dataPage = $('[data-page]').first().attr('data-page');

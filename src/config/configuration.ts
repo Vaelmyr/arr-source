@@ -123,6 +123,23 @@ export class EnvConfigDto {
     SEARCH_CONCURRENCY: number = 4;
 
     /**
+     * Number of recently aired TV shows included in a browse search
+     * (the RSS feed requested by Sonarr without a query).
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    BROWSE_SERIES_LIMIT: number = 10;
+
+    /**
+     * Number of latest episodes per TV show included in a browse search.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    BROWSE_EPISODES_PER_SERIES: number = 2;
+
+    /**
      * Base URL of StreamingCommunity, whose domain changes from time to time.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

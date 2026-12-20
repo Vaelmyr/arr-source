@@ -26,21 +26,9 @@ export class SearchService {
     async search(
         query: NewznabSearchQueryDto,
     ): Promise<NewznabSearchResponseDto> {
-        let searchRequest = this.toSearchRequest(query);
-
-        //TODO: Implement a proper browse search handling mechanism to support the `isBrowse` flag in the search request.
-        if (searchRequest.isBrowse) {
-            this.logger.debug(
-                `Browse search detected. Overriding query to 'Rick and Morty' with Season=1 and Episode=1`,
-            );
-
-            searchRequest = {
-                ...searchRequest,
-                query: 'Rick and Morty',
-                seasonNumber: 1,
-                episodeNumber: 1,
-            };
-        }
+        // Without a query (`isBrowse`) the providers return their latest
+        // releases: Sonarr's RSS sync and indexer test rely on it.
+        const searchRequest = this.toSearchRequest(query);
 
         const results = await Promise.allSettled(
             this.providers

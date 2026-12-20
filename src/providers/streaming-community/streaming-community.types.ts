@@ -24,6 +24,10 @@ export class StreamingCommunityMediaDto {
     quality?: string;
 
     tmdb_id?: string;
+
+    /** Only in the archive and browse pages. */
+    seasons_count?: number;
+    last_air_date?: string;
 }
 
 export class StreamingCommunitySeasonDto {
@@ -82,10 +86,11 @@ export class StreamingCommunityReleaseDto {
     subtitleTracks?: HlsStreamAudioTrackDto[];
 }
 
-export class StreamingCommunityPageJsonDto {
-    props: {
-        loadedSeason: StreamingCommunitySeasonDto;
-    };
+/**
+ * The Inertia page data embedded in the HTML pages (`data-page` attribute).
+ */
+export class StreamingCommunityPageJsonDto<TProps> {
+    props: TProps;
 }
 
 export class StreamingCommunityDownloadRefDataDto {

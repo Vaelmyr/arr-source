@@ -40,6 +40,10 @@ export class StreamingCommunityProvider extends BaseProvider {
     /** Maximum number of parallel requests to the site during a search. */
     private readonly searchConcurrency: number;
 
+    /** TV shows and episodes per TV show included in a browse (RSS) search. */
+    private readonly browseSeriesLimit: number;
+    private readonly browseEpisodesPerSeries: number;
+
     constructor(
         @InjectMapper() private readonly mapper: Mapper,
         private readonly client: StreamingCommunityClient,
@@ -53,39 +57,28 @@ export class StreamingCommunityProvider extends BaseProvider {
 
         this.searchConcurrency =
             config.getOrThrow<number>('SEARCH_CONCURRENCY');
+        this.browseSeriesLimit = config.getOrThrow<number>(
+            'BROWSE_SERIES_LIMIT',
+        );
+        this.browseEpisodesPerSeries = config.getOrThrow<number>(
+            'BROWSE_EPISODES_PER_SERIES',
+        );
     }
 
     public async search(
         request: SearchRequestDto,
     ): Promise<Array<ProviderReleaseDto<StreamingCommunityDownloadRefDto>>> {
         this.logger.debug(
-            `Searching on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
-        );
-
-        const response = await this.client.search(request.query ?? '');
-
-        // Array of matching media (movies or TV shows) from the search results mapped to ProviderMediaDto
-        const media = this.mapper
-            .mapArray(
-                response.data,
-                StreamingCommunityMediaDto,
-                ProviderMediaDto,
-            )
-            .filter((media) => this.matches(media, request));
-
-        this.logger.debug(
-            `Found ${media.length} matching media on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
+            `Searching on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}, Browse=${request.isBrowse === true}`,
         );
 
         // Shared by the whole search, so that the requests to the site are
         // limited overall, however many media and episodes match.
         const limit = createLimiter(this.searchConcurrency);
 
-        const releases = (
-            await Promise.all(
-                media.map((item) => this.searchMedia(item, request, limit)),
-            )
-        ).flat();
+        const releases = request.isBrowse
+            ? await this.browse(limit)
+            : await this.searchByQuery(request, limit);
 
         const output: Array<
             ProviderReleaseDto<StreamingCommunityDownloadRefDto>
@@ -101,6 +94,76 @@ export class StreamingCommunityProvider extends BaseProvider {
         );
 
         return output;
+    }
+
+    /**
+     * Get the releases of the media matching the search request.
+     */
+    private async searchByQuery(
+        request: SearchRequestDto,
+        limit: Limiter,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        const response = await limit(() =>
+            this.client.search(request.query ?? ''),
+        );
+
+        // Array of matching media (movies or TV shows) from the search results mapped to ProviderMediaDto
+        const media = this.mapper
+            .mapArray(
+                response.data,
+                StreamingCommunityMediaDto,
+                ProviderMediaDto,
+            )
+            .filter((media) => this.matches(media, request));
+
+        this.logger.debug(
+            `Found ${media.length} matching media on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
+        );
+
+        return (
+            await Promise.all(
+                media.map((item) => this.searchMedia(item, request, limit)),
+            )
+        ).flat();
+    }
+
+    /**
+     * Get the latest releases, for the RSS feed (a search without query):
+     * the last episodes of the TV shows that aired most recently.
+     */
+    private async browse(
+        limit: Limiter,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        const tvShows = (
+            await limit(() => this.client.getRecentlyAiredTvShows())
+        )
+            .filter(
+                (tvShow) =>
+                    tvShow.type === 'tv' && (tvShow.seasons_count ?? 0) > 0,
+            )
+            .slice(0, this.browseSeriesLimit);
+
+        this.logger.debug(
+            `Browsing the latest episodes of ${tvShows.length} recently aired TV shows: ${tvShows.map((tvShow) => tvShow.name).join(', ')}`,
+        );
+
+        return (
+            await Promise.all(
+                tvShows.map((tvShow) =>
+                    this.searchSeason(
+                        this.mapper.map(
+                            tvShow,
+                            StreamingCommunityMediaDto,
+                            ProviderMediaDto,
+                        ),
+                        tvShow.seasons_count!,
+                        limit,
+                        (episodes) =>
+                            episodes.slice(-this.browseEpisodesPerSeries),
+                    ),
+                ),
+            )
+        ).flat();
     }
 
     /**
@@ -124,7 +187,34 @@ export class StreamingCommunityProvider extends BaseProvider {
             return [];
         }
 
-        const seasonNumber = request.seasonNumber;
+        return this.searchSeason(
+            item,
+            request.seasonNumber,
+            limit,
+            (episodes) =>
+                request.episodeNumber
+                    ? episodes.filter(
+                          (episode) =>
+                              Number(episode.number) === request.episodeNumber,
+                      )
+                    : episodes,
+        );
+    }
+
+    /**
+     * Get the releases of some episodes of a season.
+     *
+     * @param selectEpisodes Picks the episodes to resolve, from all the
+     * episodes of the season sorted by number.
+     */
+    private async searchSeason(
+        item: ProviderMediaDto,
+        seasonNumber: number,
+        limit: Limiter,
+        selectEpisodes: (
+            episodes: StreamingCommunityEpisodeDto[],
+        ) => StreamingCommunityEpisodeDto[],
+    ): Promise<StreamingCommunityReleaseDto[]> {
         let season: StreamingCommunitySeasonDto;
 
         try {
@@ -149,19 +239,15 @@ export class StreamingCommunityProvider extends BaseProvider {
             `Fetched season details for TV Show=${item.canonicalTitle}, Season=${season.number}`,
         );
 
-        const episodes = (
-            request.episodeNumber
-                ? [
-                      season.episodes.find(
-                          (ep) => Number(ep.number) === request.episodeNumber,
-                      ),
-                  ]
-                : season.episodes
-        ).filter((episode) => episode !== undefined);
+        const episodes = selectEpisodes(
+            season.episodes.toSorted(
+                (a, b) => Number(a.number) - Number(b.number),
+            ),
+        );
 
         if (episodes.length === 0) {
             this.logger.warn(
-                `No episodes found for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${request.episodeNumber}`,
+                `No episodes found for TV Show=${item.canonicalTitle}, Season=${season.number}`,
             );
             return [];
         }
