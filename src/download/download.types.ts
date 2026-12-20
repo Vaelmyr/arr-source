@@ -46,3 +46,8 @@ export class DownloadDto implements Download {
 export class DownloadEventPayload {
     downloadId: string;
 }
+
+export class DownloadQueuedEventPayload extends DownloadEventPayload {
+    /** See `DownloadPriority`. */
+    priority: number;
+}

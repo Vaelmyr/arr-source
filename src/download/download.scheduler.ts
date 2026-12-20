@@ -1,19 +1,29 @@
 import { Injectable, Logger, OnApplicationBootstrap } from '@nestjs/common';
 import { EventEmitter2, OnEvent } from '@nestjs/event-emitter';
-import { DownloadEvent, DownloadEventPayload } from './download.types.js';
+import {
+    DownloadEvent,
+    DownloadEventPayload,
+    DownloadQueuedEventPayload,
+} from './download.types.js';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import { DownloadWorker } from './download.worker.js';
+import { compareByRunOrder } from './download.priority.js';
 
-//TODO: Implement a PriorityQueue instead of using a Set for pending downloads, to allow prioritization of downloads based on the priority returned by the `addfile`
 @Injectable()
 export class DownloadScheduler implements OnApplicationBootstrap {
     private readonly logger = new Logger(DownloadScheduler.name);
 
     private readonly MAX_CONCURRENT_DOWNLOADS: number;
 
-    private pending = new Set<string>();
+    /**
+     * Downloads waiting for a free slot, by ID: the next one to run is the one
+     * with the highest priority and, with the same priority, the first added.
+     */
+    private pending = new Map<string, { priority: number; order: number }>();
+    private nextOrder = 0;
+
     private running = new Set<string>();
 
     constructor(
@@ -45,6 +55,7 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         const downloads = await this.prisma.download.findMany({
             select: {
                 id: true,
+                priority: true,
             },
             where: {
                 status: DownloadStatus.QUEUED,
@@ -57,17 +68,26 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         this.logger.debug(`Found ${downloads.length} downloads to reconcile.`);
 
         for (const download of downloads) {
-            this.enqueue(download.id);
+            this.enqueue(download.id, download.priority);
         }
     }
 
-    public enqueue(downloadId: string): void {
-        this.logger.debug(`Enqueuing download with ID '${downloadId}'`);
-        this.eventEmitter.emit(DownloadEvent.QUEUED, { downloadId });
+    /**
+     * Queue a download, to run when a slot is free according to its priority.
+     *
+     * @param priority See `DownloadPriority`.
+     */
+    public enqueue(downloadId: string, priority: number): void {
+        this.logger.debug(
+            `Enqueuing download with ID=${downloadId}, Priority=${priority}`,
+        );
+
+        const payload: DownloadQueuedEventPayload = { downloadId, priority };
+        this.eventEmitter.emit(DownloadEvent.QUEUED, payload);
     }
 
     @OnEvent(DownloadEvent.QUEUED)
-    handleQueued({ downloadId }: DownloadEventPayload): void {
+    handleQueued({ downloadId, priority }: DownloadQueuedEventPayload): void {
         if (this.pending.has(downloadId)) {
             this.logger.warn(
                 `Download ${downloadId} is already in the pending queue.`,
@@ -84,7 +104,11 @@ export class DownloadScheduler implements OnApplicationBootstrap {
             `Adding download ${downloadId} to the pending queue.`,
         );
 
-        this.pending.add(downloadId);
+        this.pending.set(downloadId, {
+            priority,
+            order: this.nextOrder++,
+        });
+
         this.schedule();
     }
 
@@ -125,10 +149,17 @@ export class DownloadScheduler implements OnApplicationBootstrap {
     }
 
     @OnEvent(DownloadEvent.RESUMED)
-    handleResumed({ downloadId }: DownloadEventPayload): void {
+    async handleResumed({ downloadId }: DownloadEventPayload): Promise<void> {
         this.logger.debug(`Download ${downloadId} resumed.`);
 
-        this.enqueue(downloadId);
+        const download = await this.prisma.download.findUnique({
+            select: { priority: true },
+            where: { id: downloadId },
+        });
+
+        if (download) {
+            this.enqueue(downloadId, download.priority);
+        }
     }
 
     private schedule(): void {
@@ -136,14 +167,10 @@ export class DownloadScheduler implements OnApplicationBootstrap {
             this.running.size < this.MAX_CONCURRENT_DOWNLOADS &&
             this.pending.size > 0
         ) {
-            const downloadId = this.pending.values().next().value;
+            const downloadId = this.getNextPending();
 
             if (!downloadId) {
-                this.logger.error(
-                    'Failed to retrieve download ID from pending queue.',
-                );
-
-                continue;
+                break;
             }
 
             this.pending.delete(downloadId);
@@ -155,5 +182,18 @@ export class DownloadScheduler implements OnApplicationBootstrap {
 
             void this.worker.run(downloadId);
         }
+    }
+
+    /** The pending download to run next. */
+    private getNextPending(): string | undefined {
+        let next: [string, { priority: number; order: number }] | undefined;
+
+        for (const entry of this.pending) {
+            if (!next || compareByRunOrder(entry[1], next[1]) < 0) {
+                next = entry;
+            }
+        }
+
+        return next?.[0];
     }
 }

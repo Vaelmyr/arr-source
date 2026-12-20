@@ -28,15 +28,6 @@ export enum SabnzbdDownloadStatus {
     FAILED = 'Failed',
 }
 
-export enum SabnzbdDownloadPriority {
-    DEFAULT = -100,
-    PAUSED = -2,
-    LOW = -1,
-    NORMAL = 0,
-    HIGH = 1,
-    FORCE = 2,
-}
-
 export enum SabnzbdQueuePriority {
     PAUSED = 'Paused',
     LOW = 'Low',

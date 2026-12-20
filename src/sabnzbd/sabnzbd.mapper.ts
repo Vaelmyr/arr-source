@@ -15,6 +15,7 @@ import {
     SabnzbdQueuePriority,
 } from './sabnzbd.types.js';
 import { DownloadStatus } from '../generated/prisma/client.js';
+import { DownloadPriority } from '../download/download.priority.js';
 import { DownloadDto } from '../download/download.types.js';
 import { ConfigService } from '@nestjs/config';
 import path from 'node:path';
@@ -178,16 +179,16 @@ export class SabnzbdMapper extends AutomapperProfile {
 
     private mapSabnzbdPriority(priority: number): SabnzbdQueuePriority {
         switch (priority) {
-            case -2:
+            case DownloadPriority.PAUSED:
                 return SabnzbdQueuePriority.PAUSED;
-            case -1:
+            case DownloadPriority.LOW:
                 return SabnzbdQueuePriority.LOW;
-            case 1:
+            case DownloadPriority.HIGH:
                 return SabnzbdQueuePriority.HIGH;
-            case 2:
+            case DownloadPriority.FORCE:
                 return SabnzbdQueuePriority.FORCE;
-            case -100:
-            case 0:
+            case DownloadPriority.DEFAULT:
+            case DownloadPriority.NORMAL:
             default:
                 return SabnzbdQueuePriority.NORMAL;
         }

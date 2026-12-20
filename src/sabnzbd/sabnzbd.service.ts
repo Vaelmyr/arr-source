@@ -29,6 +29,7 @@ import { validateSync } from 'class-validator';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
 import type { BaseProvider } from '../providers/base.provider.js';
 import { DownloadDto } from '../download/download.types.js';
+import { compareByRunOrder } from '../download/download.priority.js';
 import { findAncestorDir, isPathInside } from '../common/path.utils.js';
 import { ConfigService } from '@nestjs/config';
 
@@ -212,7 +213,7 @@ export class SabnzbdService {
             },
         });
 
-        this.downloadScheduler.enqueue(download.id);
+        this.downloadScheduler.enqueue(download.id, download.priority);
 
         this.logger.debug(
             `Created download entry with ID '${download.id}' for provider '${providerId}' and item '${title}'`,
@@ -226,6 +227,7 @@ export class SabnzbdService {
 
     /**
      * Get the current queue of downloads
+     * in run order: the running ones first, then the waiting ones by priority.
      * @see https://sabnzbd.org/wiki/configuration/5.1/api#queue
      */
     async queue(): Promise<SabnzbdQueueResponseDto> {
@@ -243,6 +245,16 @@ export class SabnzbdService {
                 createdAt: 'asc',
             },
         });
+
+        downloads.sort(
+            (a, b) =>
+                Number(b.status === DownloadStatus.DOWNLOADING) -
+                    Number(a.status === DownloadStatus.DOWNLOADING) ||
+                compareByRunOrder(
+                    { priority: a.priority, order: a.createdAt.getTime() },
+                    { priority: b.priority, order: b.createdAt.getTime() },
+                ),
+        );
 
         const slots = downloads.map((download, index) =>
             this.mapper.map(download, DownloadDto, SabnzbdQueueSlotDto, {
