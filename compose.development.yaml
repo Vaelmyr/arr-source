@@ -53,3 +53,13 @@ services:
                 ]
             interval: 1m
             retries: 10
+
+    holyarrs:
+        image: holyarrs/holyarrs:${HOLYARRS_IMAGE_TAG:-latest}
+        pull_policy: ${HOLYARRS_PULL_POLICY:-daily}
+        env_file: .env
+        ports:
+            - '127.0.0.1:6262:6262'
+        volumes:
+            - ${CONFIG_ROOT:-.}/holyarrs:/config
+            - ${DATA_ROOT}:/data
