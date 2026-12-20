@@ -118,6 +118,25 @@ export class EnvConfigDto {
     DOWNLOAD_SOURCE_REFRESH_LIMIT: number = 3;
 
     /**
+     * How many times a download is retried after a temporary failure of the
+     * site (HTTP 429/5xx, or the site cooling down after one), resuming from
+     * the segments already downloaded, before it is marked as failed.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    DOWNLOAD_RETRIES: number = 3;
+
+    /**
+     * Wait before the first retry of a download, in seconds, doubled at every
+     * retry. It lasts at least until the site's cooldown ends.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    DOWNLOAD_RETRY_DELAY_SECONDS: number = 60;
+
+    /**
      * Delete the temporary files of a download when it fails.
      * When `false`, they are kept in `.partial/<id>/` until the history item is deleted.
      */

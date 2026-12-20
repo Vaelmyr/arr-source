@@ -1,14 +1,18 @@
 import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
+import { isAxiosError } from 'axios';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { SiteCooldownError } from '../throttle/site-throttle.service.js';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
 import { findAncestorDir } from '../common/path.utils.js';
 import { DownloadEvent } from './download.types.js';
 import { FfmpegMuxer } from './hls/ffmpeg.muxer.js';
+import { HlsHttpError } from './hls/hls-http.client.js';
 import { HlsPlaylistLoader } from './hls/hls-playlist.loader.js';
 import { HlsSegmentDownloader } from './hls/hls-segment.downloader.js';
 import {
@@ -17,6 +21,12 @@ import {
     type HlsSource,
     HlsTrackKind,
 } from './hls/hls.types.js';
+
+/**
+ * HTTP statuses of a site that is temporarily unavailable or rate limiting us,
+ * after which a download is retried.
+ */
+const TEMPORARY_STATUSES = new Set([429, 500, 502, 503, 504]);
 
 /**
  * Abort reason of the downloads interrupted by an application shutdown:
@@ -50,6 +60,8 @@ export class DownloadWorker implements OnModuleDestroy {
     private isShuttingDown = false;
 
     private readonly deleteFilesOnFailure: boolean;
+    private readonly retries: number;
+    private readonly retryDelayMs: number;
 
     constructor(
         private readonly prisma: PrismaService,
@@ -63,6 +75,9 @@ export class DownloadWorker implements OnModuleDestroy {
         this.deleteFilesOnFailure = config.getOrThrow<boolean>(
             'DELETE_FILES_ON_FAILURE',
         );
+        this.retries = config.getOrThrow<number>('DOWNLOAD_RETRIES');
+        this.retryDelayMs =
+            config.getOrThrow<number>('DOWNLOAD_RETRY_DELAY_SECONDS') * 1000;
     }
 
     /**
@@ -194,30 +209,6 @@ export class DownloadWorker implements OnModuleDestroy {
                 return this.playlistLoader.load(stream, signal);
             };
 
-            const source = await resolveSource();
-            signal.throwIfAborted();
-
-            const video = source.tracks.find(
-                (track) => track.kind === HlsTrackKind.VIDEO,
-            );
-            const durationSeconds = video ? getTrackDuration(video) : 0;
-            const { bandwidth } = source.stream;
-
-            await this.prisma.download.update({
-                where: { id: download.id },
-                data: {
-                    durationSeconds,
-                    estimatedBytes:
-                        bandwidth !== undefined &&
-                        Number.isFinite(bandwidth) &&
-                        bandwidth > 0
-                            ? BigInt(
-                                  Math.ceil((durationSeconds * bandwidth) / 8),
-                              )
-                            : null,
-                },
-            });
-
             let progressUpdate = Promise.resolve();
             let lastProgressUpdate = 0;
 
@@ -256,12 +247,51 @@ export class DownloadWorker implements OnModuleDestroy {
                     });
             };
 
-            const localTracks = await this.segmentDownloader.download(source, {
-                dir: tempDir,
-                signal,
-                refresh: resolveSource,
-                onProgress,
-            });
+            let source: HlsSource;
+            let durationSeconds: number;
+            let localTracks: Awaited<
+                ReturnType<HlsSegmentDownloader['download']>
+            >;
+
+            for (let attempt = 0; ; attempt++) {
+                try {
+                    source = await resolveSource();
+                    signal.throwIfAborted();
+
+                    durationSeconds = await this.saveEstimates(
+                        download.id,
+                        source,
+                    );
+
+                    localTracks = await this.segmentDownloader.download(
+                        source,
+                        {
+                            dir: tempDir,
+                            signal,
+                            refresh: resolveSource,
+                            onProgress,
+                        },
+                    );
+                    break;
+                } catch (error) {
+                    const delayMs = this.getRetryDelay(error, attempt);
+
+                    if (signal.aborted || delayMs === undefined) {
+                        throw error;
+                    }
+
+                    this.logger.warn(
+                        `Download ${download.id} hit a temporary error (${String(error)}), retrying in ${Math.round(delayMs / 1000)}s (${attempt + 1}/${this.retries})`,
+                    );
+
+                    await this.prisma.download.update({
+                        where: { id: download.id },
+                        data: { speed: null },
+                    });
+
+                    await sleep(delayMs, undefined, { signal });
+                }
+            }
 
             await progressUpdate;
             signal.throwIfAborted();
@@ -443,6 +473,75 @@ export class DownloadWorker implements OnModuleDestroy {
         return this.prisma.download.findUniqueOrThrow({
             where: { id: downloadId },
         });
+    }
+
+    /**
+     * Save the duration and the estimated size of a download from its source,
+     * returning the duration in seconds.
+     */
+    private async saveEstimates(
+        downloadId: string,
+        source: HlsSource,
+    ): Promise<number> {
+        const video = source.tracks.find(
+            (track) => track.kind === HlsTrackKind.VIDEO,
+        );
+        const durationSeconds = video ? getTrackDuration(video) : 0;
+        const { bandwidth } = source.stream;
+
+        await this.prisma.download.update({
+            where: { id: downloadId },
+            data: {
+                durationSeconds,
+                estimatedBytes:
+                    bandwidth !== undefined &&
+                    Number.isFinite(bandwidth) &&
+                    bandwidth > 0
+                        ? BigInt(Math.ceil((durationSeconds * bandwidth) / 8))
+                        : null,
+            },
+        });
+
+        return durationSeconds;
+    }
+
+    /**
+     * How long to wait before retrying a download that failed with `error`
+     * at the given attempt, or `undefined` if it must not be retried: only
+     * temporary failures of the site are, at most `DOWNLOAD_RETRIES` times.
+     */
+    private getRetryDelay(error: unknown, attempt: number): number | undefined {
+        if (attempt >= this.retries) {
+            return undefined;
+        }
+
+        const backoffMs = this.retryDelayMs * 2 ** attempt;
+
+        for (
+            let current: unknown = error;
+            current instanceof Error;
+            current = current.cause
+        ) {
+            if (current instanceof SiteCooldownError) {
+                return Math.max(
+                    backoffMs,
+                    current.until.getTime() - Date.now(),
+                );
+            }
+
+            const status =
+                current instanceof HlsHttpError
+                    ? current.status
+                    : isAxiosError(current)
+                      ? current.response?.status
+                      : undefined;
+
+            if (status !== undefined && TEMPORARY_STATUSES.has(status)) {
+                return backoffMs;
+            }
+        }
+
+        return undefined;
     }
 
     private estimateTotalBytes(
