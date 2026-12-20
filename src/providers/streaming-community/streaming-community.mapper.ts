@@ -13,6 +13,7 @@ import {
     StreamingCommunityReleaseDto,
 } from './streaming-community.types.js';
 import { ProviderMediaDto, ProviderReleaseDto } from '../providers.types.js';
+import { normalizeLanguageCode } from '../providers.utils.js';
 
 @Injectable()
 export class StreamingCommunityMapper extends AutomapperProfile {
@@ -100,20 +101,11 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                 ),
                 forMember(
                     (d) => d.audioLanguages,
-                    mapFrom(
-                        (s) =>
-                            s.audioTracks?.map((t) => t.name ?? t.language) ??
-                            [],
-                    ),
+                    mapFrom((s) => this.getLanguageCodes(s.audioTracks)),
                 ),
                 forMember(
                     (d) => d.subtitleLanguages,
-                    mapFrom(
-                        (s) =>
-                            s.subtitleTracks?.map(
-                                (t) => t.name ?? t.language,
-                            ) ?? [],
-                    ),
+                    mapFrom((s) => this.getLanguageCodes(s.subtitleTracks)),
                 ),
                 forMember(
                     (d) => d.downloadRef,
@@ -131,5 +123,18 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                 ),
             );
         };
+    }
+
+    /**
+     * ISO 639-2 codes of the given tracks, without duplicates.
+     */
+    private getLanguageCodes(
+        tracks: Array<{ language?: string }> | undefined,
+    ): string[] {
+        const codes = (tracks ?? [])
+            .map((track) => normalizeLanguageCode(track.language))
+            .filter((code): code is string => code !== undefined);
+
+        return [...new Set(codes)];
     }
 }

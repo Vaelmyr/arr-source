@@ -151,13 +151,23 @@ export class VixcloudExtractor {
                 subtitleGroup ?? {},
             )
                 .filter(([, track]) => track.uri !== undefined)
-                .map(([name, track]) => ({
-                    url: new URL(track.uri!, playlistUrl).toString(),
-                    name,
-                    language: track.language,
-                    default: track.default,
-                    forced: track.forced,
-                }));
+                .map(([name, track]) => {
+                    // VixCloud marks forced subtitles in the language (`forced-ita`)
+                    // instead of with the `FORCED` attribute.
+                    const isForcedLanguage =
+                        track.language?.toLowerCase().startsWith('forced-') ??
+                        false;
+
+                    return {
+                        url: new URL(track.uri!, playlistUrl).toString(),
+                        name,
+                        language: isForcedLanguage
+                            ? track.language!.slice('forced-'.length)
+                            : track.language,
+                        default: track.default,
+                        forced: track.forced || isForcedLanguage,
+                    };
+                });
 
             const resolution = playlist.attributes.RESOLUTION;
 

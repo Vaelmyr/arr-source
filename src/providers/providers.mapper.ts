@@ -14,7 +14,11 @@ import {
     NewznabSearchItemDto,
 } from '../newznab/newznab.types.js';
 import { ConfigService } from '@nestjs/config';
-import { buildEpisodeTag } from './providers.utils.js';
+import {
+    buildEpisodeTag,
+    buildLanguageTags,
+    getLanguageName,
+} from './providers.utils.js';
 
 @Injectable()
 export class ProvidersMapper extends AutomapperProfile {
@@ -86,14 +90,18 @@ export class ProvidersMapper extends AutomapperProfile {
 
     /**
      * Build a scene-style release title that Sonarr/Radarr can parse,
-     * e.g. `Title.S01E02.1080p.WEB-DL`, `Title.S01.WEB-DL` (season pack)
+     * e.g. `Title.S01E02.ITA.ENG.1080p.WEB-DL`, `Title.S01.WEB-DL` (season pack)
      * or `Title.1080p.WEB-DL` (no season, e.g. movies).
      * Missing parts are omitted instead of being rendered as `undefined`.
+     *
+     * The audio languages go after the episode tag: Sonarr ignores everything
+     * before it when parsing the languages, and assumes `Unknown` without them.
      */
     private buildSonarrReleaseTitle(release: ProviderReleaseDto): string {
         const parts = [
             this.normalizeReleaseTitle(release.title),
             buildEpisodeTag(release.seasonNumber, release.episodeNumber),
+            ...buildLanguageTags(release.audioLanguages),
             release.quality,
             'WEB-DL',
         ];
@@ -145,14 +153,16 @@ export class ProvidersMapper extends AutomapperProfile {
         for (const language of release.audioLanguages) {
             attributes.push({
                 name: 'language',
-                value: language,
+                value: getLanguageName(language),
             });
         }
 
         if (release.subtitleLanguages.length > 0) {
             attributes.push({
                 name: 'subs',
-                value: release.subtitleLanguages.join(', '),
+                value: release.subtitleLanguages
+                    .map(getLanguageName)
+                    .join(', '),
             });
         }
 

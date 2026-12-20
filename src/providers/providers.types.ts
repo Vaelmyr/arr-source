@@ -38,7 +38,9 @@ export class ProviderReleaseDto<TDownloadRefDto = ProviderBaseDownloadRefDto> {
     tvdbId?: number;
     imdbId?: string;
 
+    /** ISO 639-2 codes (e.g. `ita`, `eng`), default audio track first. */
     audioLanguages: string[];
+    /** ISO 639-2 codes (e.g. `ita`, `eng`). */
     subtitleLanguages: string[];
 
     downloadRef: TDownloadRefDto;
