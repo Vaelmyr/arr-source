@@ -3,7 +3,7 @@ import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { mkdir, rename, rm } from 'node:fs/promises';
 import { dirname } from 'node:path';
-import { PrismaService } from '../prisma.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
 import { findAncestorDir } from '../common/path.utils.js';

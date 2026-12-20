@@ -16,7 +16,7 @@ import {
     SabnzbdHistorySlotDto,
     SabnzbdDownloadRefDto,
 } from './sabnzbd.types.js';
-import { PrismaService } from '../prisma.service.js';
+import { PrismaService } from '../prisma/prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import type { Mapper } from '@automapper/core';
 import { InjectMapper } from '@automapper/nestjs';

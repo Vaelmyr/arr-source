@@ -9,6 +9,7 @@ import { SearchModule } from './search/search.module.js';
 import { ProvidersModule } from './providers/providers.module.js';
 import { SabnzbdModule } from './sabnzbd/sabnzbd.module.js';
 import { DownloadModule } from './download/download.module.js';
+import { PrismaModule } from './prisma/prisma.module.js';
 
 @Module({
     imports: [
@@ -23,6 +24,7 @@ import { DownloadModule } from './download/download.module.js';
             strategyInitializer: classes(),
         }),
         EventEmitterModule.forRoot(),
+        PrismaModule,
         NewznabModule,
         SabnzbdModule,
         SearchModule,
