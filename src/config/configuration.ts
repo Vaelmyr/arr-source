@@ -100,6 +100,35 @@ export class EnvConfigDto {
     DOWNLOAD_SEGMENT_RETRIES: number = 3;
 
     /**
+     * Maximum number of HLS requests (segments, playlists, keys) to the same
+     * host at a time, shared by all the downloads. It is halved when the host
+     * answers 429/503 and grows back over time.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    DOWNLOAD_HOST_MAX_CONCURRENCY: number = 8;
+
+    /**
+     * How long to stop sending HLS requests to a host after it answers
+     * 429/503, in seconds. A longer `Retry-After` wins.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    DOWNLOAD_HOST_THROTTLE_PAUSE_SECONDS: number = 10;
+
+    /**
+     * After a 429/503, the concurrent HLS requests allowed to the host grow
+     * by one every this many seconds without another one, up to
+     * `DOWNLOAD_HOST_MAX_CONCURRENCY`.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    DOWNLOAD_HOST_RECOVERY_SECONDS: number = 30;
+
+    /**
      * Maximum duration of a single segment, playlist or key request, in seconds.
      */
     @Type(() => Number)

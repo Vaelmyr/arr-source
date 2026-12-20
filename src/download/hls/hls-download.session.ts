@@ -313,25 +313,27 @@ export class HlsDownloadSession {
               )
             : undefined;
 
-        const response = await this.http.request(
+        const partPath = `${job.filePath}.part`;
+
+        await this.http.request(
             resource,
             this.source.stream,
             signal,
+            async (response) => {
+                if (!response.body) {
+                    throw new Error(`Empty response for ${job.filePath}`);
+                }
+
+                const body = Readable.fromWeb(response.body as ReadableStream);
+                const output = createWriteStream(partPath);
+
+                if (decipher) {
+                    await pipeline(body, decipher, output, { signal });
+                } else {
+                    await pipeline(body, output, { signal });
+                }
+            },
         );
-
-        if (!response.body) {
-            throw new Error(`Empty response for ${job.filePath}`);
-        }
-
-        const partPath = `${job.filePath}.part`;
-        const body = Readable.fromWeb(response.body as ReadableStream);
-        const output = createWriteStream(partPath);
-
-        if (decipher) {
-            await pipeline(body, decipher, output, { signal });
-        } else {
-            await pipeline(body, output, { signal });
-        }
 
         const { size } = await stat(partPath);
         await rename(partPath, job.filePath);
@@ -353,12 +355,13 @@ export class HlsDownloadSession {
 
         if (!promise) {
             promise = (async () => {
-                const response = await this.http.request(
+                const buffer = await this.http.request(
                     { url: key.url },
                     this.source.stream,
                     signal,
+                    async (response) =>
+                        Buffer.from(await response.arrayBuffer()),
                 );
-                const buffer = Buffer.from(await response.arrayBuffer());
 
                 if (buffer.length !== 16) {
                     throw new Error(
