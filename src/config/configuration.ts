@@ -106,6 +106,14 @@ export class EnvConfigDto {
     DELETE_FILES_ON_FAILURE: boolean = true;
 
     /**
+     * Kill ffmpeg when muxing a download reports no progress for this long, in seconds.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    DOWNLOAD_MUX_STALL_TIMEOUT_SECONDS: number = 60;
+
+    /**
      * Base URL of StreamingCommunity, whose domain changes from time to time.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

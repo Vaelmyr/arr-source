@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { spawn } from 'node:child_process';
 import { stat } from 'node:fs/promises';
 import type {
@@ -15,6 +16,14 @@ import { type HlsLocalTrack, HlsTrackKind } from './hls.types.js';
 @Injectable()
 export class FfmpegMuxer {
     private readonly logger = new Logger(FfmpegMuxer.name);
+
+    private readonly stallTimeoutMs: number;
+
+    constructor(config: ConfigService) {
+        this.stallTimeoutMs =
+            config.getOrThrow<number>('DOWNLOAD_MUX_STALL_TIMEOUT_SECONDS') *
+            1000;
+    }
 
     /**
      * Mux the given tracks into `outputPath`.
@@ -40,13 +49,25 @@ export class FfmpegMuxer {
     /**
      * Spawn ffmpeg with the given arguments.
      * Aborting the `signal` kills the process and rejects with an `AbortError`.
+     * If ffmpeg reports no progress for `stallTimeoutMs`, it is killed too.
      */
     private execute(args: string[], signal?: AbortSignal): Promise<void> {
         return new Promise((resolve, reject) => {
             const process = spawn('ffmpeg', args, {
-                stdio: ['ignore', 'ignore', 'pipe'],
+                // stdin: unused, stdout: `-progress` reports, stderr: error messages.
+                stdio: ['ignore', 'pipe', 'pipe'],
                 signal,
             });
+
+            // `-progress` writes a report every `-stats_period`: no output
+            // for too long means ffmpeg is stuck.
+            let isStalled = false;
+            const stallTimer = setTimeout(() => {
+                isStalled = true;
+                process.kill('SIGKILL');
+            }, this.stallTimeoutMs);
+
+            process.stdout.on('data', () => stallTimer.refresh());
 
             let stderr = '';
 
@@ -59,11 +80,26 @@ export class FfmpegMuxer {
                 }
             });
 
-            process.once('error', reject);
+            process.once('error', (error) => {
+                clearTimeout(stallTimer);
+                reject(error);
+            });
 
             process.once('close', (code, exitSignal) => {
+                clearTimeout(stallTimer);
+
                 if (code === 0) {
                     resolve();
+                    return;
+                }
+
+                if (isStalled) {
+                    reject(
+                        new Error(
+                            `ffmpeg stalled: no progress for ${this.stallTimeoutMs / 1000}s` +
+                                (stderr ? `\n${stderr.trim()}` : ''),
+                        ),
+                    );
                     return;
                 }
 
@@ -101,6 +137,11 @@ export class FfmpegMuxer {
             'warning',
             '-nostdin',
             '-y',
+            // Progress report on stdout every second, used to detect a stall.
+            '-progress',
+            'pipe:1',
+            '-stats_period',
+            '1',
         ];
 
         // Input 0: video, then 1..N: audio renditions, then the subtitles.
