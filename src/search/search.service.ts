@@ -8,6 +8,7 @@ import {
     type NewznabSearchResponseDto,
 } from '../newznab/newznab.types.js';
 import { BaseProvider } from '../providers/base.provider.js';
+import { TmdbClient } from '../metadata/tmdb.client.js';
 import { SearchMediaType, type SearchRequestDto } from './search.types.js';
 import {
     ProviderReleaseDto,
@@ -21,6 +22,7 @@ export class SearchService {
     constructor(
         @Inject(SEARCH_PROVIDERS) private readonly providers: BaseProvider[],
         @InjectMapper() private readonly mapper: Mapper,
+        private readonly tmdb: TmdbClient,
     ) {}
 
     async search(
@@ -28,7 +30,9 @@ export class SearchService {
     ): Promise<NewznabSearchResponseDto> {
         // Without a query (`isBrowse`) the providers return their latest
         // releases: Sonarr's RSS sync and indexer test rely on it.
-        const searchRequest = this.toSearchRequest(query);
+        const searchRequest = await this.resolveMetadata(
+            this.toSearchRequest(query),
+        );
 
         const results = await Promise.allSettled(
             this.providers
@@ -88,6 +92,49 @@ export class SearchService {
         };
     }
 
+    /**
+     * Complete a search by ID with the TMDB ID and the titles of the media,
+     * so that providers can search it by name and match it by ID.
+     * On failure the request is returned unchanged: the search goes on by
+     * query, if any, and Sonarr falls back to a search by title.
+     */
+    private async resolveMetadata(
+        request: SearchRequestDto,
+    ): Promise<SearchRequestDto> {
+        const hasIds =
+            request.tmdbId !== undefined ||
+            request.imdbId !== undefined ||
+            request.tvdbId !== undefined;
+
+        if (request.isBrowse || !hasIds || !this.tmdb.isEnabled) {
+            return request;
+        }
+
+        try {
+            const tmdbId = await this.tmdb.findId(request.type, request);
+
+            if (tmdbId === undefined) {
+                this.logger.warn(
+                    `No TMDB match for TvdbId=${request.tvdbId}, ImdbId=${request.imdbId}, TmdbId=${request.tmdbId}`,
+                );
+                return request;
+            }
+
+            const titles = await this.tmdb.getTitles(request.type, tmdbId);
+
+            this.logger.debug(
+                `Resolved TmdbId=${tmdbId} to titles: ${titles.join(', ')}`,
+            );
+
+            return { ...request, tmdbId, titles };
+        } catch (error) {
+            this.logger.warn(
+                `Could not resolve the search IDs on TMDB: ${String(error)}`,
+            );
+            return request;
+        }
+    }
+
     private toSearchRequest(query: NewznabSearchQueryDto): SearchRequestDto {
         return {
             type: this.getMediaType(query),
@@ -99,7 +146,7 @@ export class SearchService {
 
             tvdbId: this.parseNumber(query.tvdbid),
             tmdbId: this.parseNumber(query.tmdbid),
-            imdbId: query.imdbid,
+            imdbId: this.parseImdbId(query.imdbid),
 
             isBrowse:
                 !query.q &&
@@ -132,5 +179,15 @@ export class SearchService {
 
         const number = Number(value);
         return Number.isFinite(number) ? number : undefined;
+    }
+
+    /**
+     * Normalize an IMDb ID to its `tt`-prefixed form: Sonarr sends it with
+     * the prefix (`tt0903747`), Radarr without (`0903747`).
+     */
+    private parseImdbId(value: string | undefined): string | undefined {
+        const digits = value?.trim().replace(/^tt/i, '');
+
+        return digits && /^\d+$/.test(digits) ? `tt${digits}` : undefined;
     }
 }

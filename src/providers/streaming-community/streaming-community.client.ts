@@ -64,6 +64,34 @@ export class StreamingCommunityClient {
     }
 
     /**
+     * Get the details of a title from its page, including the IDs
+     * (`tmdb_id`, `imdb_id`) and the original name, missing from the search results.
+     */
+    public async getTitle(
+        mediaId: string,
+        locale = StreamingCommunityLocale.IT,
+    ): Promise<StreamingCommunityMediaDto> {
+        const parsedPage = await firstValueFrom(
+            this.http
+                .get<string>(`/${locale}/titles/${mediaId}`, {
+                    headers: {
+                        Accept: 'text/html',
+                    },
+                    responseType: 'text',
+                })
+                .pipe(
+                    map((html) =>
+                        this.parsePage<{
+                            title: StreamingCommunityMediaDto;
+                        }>(html.data),
+                    ),
+                ),
+        );
+
+        return parsedPage.props.title;
+    }
+
+    /**
      * Get the TV shows of the archive, sorted by their last air date (newest first):
      * the ones on top are those with new episodes.
      */

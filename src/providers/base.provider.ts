@@ -145,6 +145,8 @@ export abstract class BaseProvider {
 
     /**
      * Check if the given media matches the search request based on title and aliases.
+     * The media titles are compared with the query and with the titles resolved
+     * from the request IDs (see `SearchRequestDto.titles`).
      *
      * @param media The media to check.
      * @param request The search request to match against.
@@ -154,23 +156,21 @@ export abstract class BaseProvider {
         media: ProviderMediaDto,
         request: SearchRequestDto,
     ): boolean {
-        if (!request.query?.trim()) {
-            return false;
-        }
+        const queries = [request.query, ...(request.titles ?? [])]
+            .map((query) => query?.trim())
+            .filter((query): query is string => Boolean(query));
 
-        const query = request.query.trim();
-        const normalizedQuery = this.normalizeTitle(query);
         const titles = [media.canonicalTitle, ...media.aliases];
 
-        if (
-            titles.some(
-                (title) => this.normalizeTitle(title) === normalizedQuery,
-            )
-        ) {
-            return true;
-        }
+        return queries.some((query) => {
+            const normalizedQuery = this.normalizeTitle(query);
 
-        return titles.some((title) => this.matchesWithSingleEdit(title, query));
+            return titles.some(
+                (title) =>
+                    this.normalizeTitle(title) === normalizedQuery ||
+                    this.matchesWithSingleEdit(title, query),
+            );
+        });
     }
 
     /**

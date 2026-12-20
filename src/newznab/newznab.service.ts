@@ -7,12 +7,16 @@ import type {
     NewznabSearchResponseDto,
 } from './newznab.types.js';
 import { SearchService } from '../search/search.service.js';
+import { TmdbClient } from '../metadata/tmdb.client.js';
 
 @Injectable()
 export class NewznabService {
     private readonly logger = new Logger(NewznabService.name);
 
-    constructor(private readonly searchService: SearchService) {}
+    constructor(
+        private readonly searchService: SearchService,
+        private readonly tmdb: TmdbClient,
+    ) {}
 
     /**
      * The `CAPS` function is used to query the server for supported features and
@@ -40,7 +44,10 @@ export class NewznabService {
                 },
                 tvSearch: {
                     available: 'yes',
-                    supportedParams: 'q,season,ep',
+                    // IDs are resolved with TMDB: without it, Sonarr searches by title only.
+                    supportedParams: this.tmdb.isEnabled
+                        ? 'q,season,ep,tvdbid,imdbid,tmdbid'
+                        : 'q,season,ep',
                 },
                 movieSearch: {
                     available: 'no',

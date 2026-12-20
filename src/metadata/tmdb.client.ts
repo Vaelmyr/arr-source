@@ -1,0 +1,187 @@
+import { HttpService } from '@nestjs/axios';
+import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { firstValueFrom } from 'rxjs';
+import { SearchMediaType } from '../search/search.types.js';
+import {
+    TmdbExternalIdsDto,
+    TmdbFindResponseDto,
+    TmdbMovieDetailsDto,
+    TmdbTvDetailsDto,
+} from './tmdb.types.js';
+
+/** Metadata change rarely: keep resolved IDs and titles for a day. */
+const CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+//TODO: Make the language configurable (A7), together with the providers' one.
+const LANGUAGE = 'it-IT';
+const COUNTRY = 'IT';
+
+/**
+ * Client for The Movie Database (TMDB), used to turn the IDs sent by
+ * Sonarr/Radarr into the titles to search on the providers.
+ * Enabled only when `TMDB_API_KEY` is set.
+ *
+ * @see https://developer.themoviedb.org/reference/intro/getting-started
+ */
+@Injectable()
+export class TmdbClient {
+    private readonly logger = new Logger(TmdbClient.name);
+
+    private readonly apiKey?: string;
+    private readonly cache = new Map<
+        string,
+        { value: unknown; expiresAt: number }
+    >();
+
+    constructor(
+        private readonly http: HttpService,
+        config: ConfigService,
+    ) {
+        this.apiKey = config.get<string>('TMDB_API_KEY');
+    }
+
+    public get isEnabled(): boolean {
+        return this.apiKey !== undefined;
+    }
+
+    /**
+     * Get the TMDB ID of a media from the given IDs: the TMDB ID itself,
+     * or the one found from its IMDb or TVDB ID.
+     */
+    public async findId(
+        type: SearchMediaType,
+        ids: TmdbExternalIdsDto,
+    ): Promise<number | undefined> {
+        if (ids.tmdbId !== undefined) {
+            return ids.tmdbId;
+        }
+
+        const externalIds: Array<[source: string, id: string | undefined]> = [
+            ['imdb_id', ids.imdbId],
+            ['tvdb_id', ids.tvdbId?.toString()],
+        ];
+
+        for (const [source, externalId] of externalIds) {
+            if (!externalId) {
+                continue;
+            }
+
+            const found = await this.cached(
+                `find:${source}:${externalId}`,
+                () =>
+                    this.get<TmdbFindResponseDto>(`/find/${externalId}`, {
+                        external_source: source,
+                    }),
+            );
+
+            const results =
+                type === SearchMediaType.MOVIE
+                    ? found.movie_results
+                    : found.tv_results;
+
+            if (results[0]) {
+                return results[0].id;
+            }
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Get the titles of a media, most relevant first: the localized title,
+     * the alternative titles of the country and the original title.
+     */
+    public async getTitles(
+        type: SearchMediaType,
+        tmdbId: number,
+    ): Promise<string[]> {
+        const titles =
+            type === SearchMediaType.MOVIE
+                ? await this.getMovieTitles(tmdbId)
+                : await this.getTvTitles(tmdbId);
+
+        return [...new Set(titles.map((title) => title.trim()))].filter(
+            Boolean,
+        );
+    }
+
+    private async getTvTitles(tmdbId: number): Promise<string[]> {
+        const details = await this.cached(`tv:${tmdbId}`, () =>
+            this.get<TmdbTvDetailsDto>(`/tv/${tmdbId}`, {
+                language: LANGUAGE,
+                append_to_response: 'alternative_titles',
+            }),
+        );
+
+        return [
+            details.name,
+            ...this.getCountryTitles(details.alternative_titles?.results),
+            details.original_name,
+        ];
+    }
+
+    private async getMovieTitles(tmdbId: number): Promise<string[]> {
+        const details = await this.cached(`movie:${tmdbId}`, () =>
+            this.get<TmdbMovieDetailsDto>(`/movie/${tmdbId}`, {
+                language: LANGUAGE,
+                append_to_response: 'alternative_titles',
+            }),
+        );
+
+        return [
+            details.title,
+            ...this.getCountryTitles(details.alternative_titles?.titles),
+            details.original_title,
+        ];
+    }
+
+    private getCountryTitles(
+        titles: Array<{ iso_3166_1: string; title: string }> | undefined,
+    ): string[] {
+        return (titles ?? [])
+            .filter((title) => title.iso_3166_1 === COUNTRY)
+            .map((title) => title.title);
+    }
+
+    private async get<T>(
+        url: string,
+        params: Record<string, string>,
+    ): Promise<T> {
+        if (!this.apiKey) {
+            throw new Error('TMDB is not configured: set TMDB_API_KEY');
+        }
+
+        // A v4 "API Read Access Token" is a JWT sent as bearer token,
+        // a v3 "API Key" is sent as query parameter.
+        const isAccessToken = this.apiKey.startsWith('eyJ');
+
+        const { data } = await firstValueFrom(
+            this.http.get<T>(url, {
+                params: isAccessToken
+                    ? params
+                    : { ...params, api_key: this.apiKey },
+                headers: isAccessToken
+                    ? { Authorization: `Bearer ${this.apiKey}` }
+                    : undefined,
+            }),
+        );
+
+        return data;
+    }
+
+    private async cached<T>(key: string, load: () => Promise<T>): Promise<T> {
+        const entry = this.cache.get(key);
+
+        if (entry && entry.expiresAt > Date.now()) {
+            return entry.value as T;
+        }
+
+        const value = await load();
+        this.cache.set(key, { value, expiresAt: Date.now() + CACHE_TTL_MS });
+
+        this.logger.debug(`Cached TMDB response for '${key}'`);
+
+        return value;
+    }
+}

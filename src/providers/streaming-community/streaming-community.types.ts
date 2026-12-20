@@ -23,9 +23,12 @@ export class StreamingCommunityMediaDto {
     type: 'tv' | 'movie';
     quality?: string;
 
-    tmdb_id?: string;
+    /** Only in the title page. */
+    tmdb_id?: number | string | null;
+    imdb_id?: string | null;
+    original_name?: string | null;
 
-    /** Only in the archive and browse pages. */
+    /** Only in the title, archive and browse pages. */
     seasons_count?: number;
     last_air_date?: string;
 }

@@ -23,7 +23,8 @@ export class StreamingCommunityMapper extends AutomapperProfile {
     override get profile(): MappingProfile {
         return (mapper) => {
             // StreamingCommunityBaseMediaDto -> ProviderBaseMediaDto
-            //TODO: Add support for `aliases`, `tvdbId` and `imdbId` if possible
+            // `tmdbId`, `imdbId` and the original name (alias) are only in the title page.
+            //TODO: Add support for `tvdbId` if possible
             createMap(
                 mapper,
                 StreamingCommunityMediaDto,
@@ -40,13 +41,23 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                     (d) => d.canonicalTitle,
                     mapFrom((s) => s.name),
                 ),
-                forMember((d) => d.aliases, fromValue([])),
+                forMember(
+                    (d) => d.aliases,
+                    mapFrom((s) =>
+                        s.original_name && s.original_name !== s.name
+                            ? [s.original_name]
+                            : [],
+                    ),
+                ),
                 forMember(
                     (d) => d.tmdbId,
                     mapFrom((s) => (s.tmdb_id ? Number(s.tmdb_id) : undefined)),
                 ),
                 forMember((d) => d.tvdbId, fromValue(undefined)),
-                forMember((d) => d.imdbId, fromValue(undefined)),
+                forMember(
+                    (d) => d.imdbId,
+                    mapFrom((s) => s.imdb_id ?? undefined),
+                ),
             );
 
             // StreamingCommunityReleaseDto -> ProviderReleaseDto

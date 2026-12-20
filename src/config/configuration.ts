@@ -140,6 +140,22 @@ export class EnvConfigDto {
     BROWSE_EPISODES_PER_SERIES: number = 2;
 
     /**
+     * TMDB API key (v3) or API Read Access Token (v4). When set, searches by
+     * ID (tvdbid, imdbid, tmdbid) are enabled: the IDs are resolved to the
+     * titles to search on the providers, and results are matched by ID.
+     */
+    @IsOptional()
+    @IsString()
+    @IsNotEmpty()
+    TMDB_API_KEY?: string;
+
+    /**
+     * Base URL of the TMDB API.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    TMDB_URL: string = 'https://api.themoviedb.org/3';
+
+    /**
      * Base URL of StreamingCommunity, whose domain changes from time to time.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })

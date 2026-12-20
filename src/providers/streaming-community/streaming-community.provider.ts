@@ -14,12 +14,21 @@ import {
     StreamingCommunityDownloadRefDataDto,
 } from './streaming-community.types.js';
 import { createLimiter, type Limiter } from '../../common/concurrency.utils.js';
-import type { SearchRequestDto } from '../../search/search.types.js';
+import {
+    SearchMediaType,
+    type SearchRequestDto,
+} from '../../search/search.types.js';
 import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.js';
 import { HlsStreamDto } from '../../extractors/extractors.types.js';
 import { plainToInstance } from 'class-transformer';
 import { validateSync } from 'class-validator';
 import { buildEpisodeTag } from '../providers.utils.js';
+
+/**
+ * Search results to check by ID (one title page each) in a search by ID.
+ * The searched titles come from TMDB, so the right one is usually on top.
+ */
+const MAX_ID_MATCH_CANDIDATES = 5;
 
 @Injectable()
 export class StreamingCommunityProvider extends BaseProvider {
@@ -97,27 +106,70 @@ export class StreamingCommunityProvider extends BaseProvider {
     }
 
     /**
-     * Get the releases of the media matching the search request.
+     * Get the releases of the media matching the search request,
+     * searching the site by query and by the titles resolved from the IDs.
      */
     private async searchByQuery(
         request: SearchRequestDto,
         limit: Limiter,
     ): Promise<StreamingCommunityReleaseDto[]> {
-        const response = await limit(() =>
-            this.client.search(request.query ?? ''),
+        const queries = [
+            ...new Set(
+                [request.query, ...(request.titles ?? [])]
+                    .map((query) => query?.trim())
+                    .filter((query): query is string => Boolean(query)),
+            ),
+        ];
+
+        if (queries.length === 0) {
+            this.logger.debug('Nothing to search: no query and no titles');
+            return [];
+        }
+
+        const responses = await Promise.all(
+            queries.map(async (query) => {
+                try {
+                    return (await limit(() => this.client.search(query))).data;
+                } catch (error) {
+                    this.logger.warn(
+                        `Could not search '${query}' on StreamingCommunity: ${String(error)}`,
+                    );
+                    return [];
+                }
+            }),
         );
 
-        // Array of matching media (movies or TV shows) from the search results mapped to ProviderMediaDto
-        const media = this.mapper
-            .mapArray(
-                response.data,
-                StreamingCommunityMediaDto,
-                ProviderMediaDto,
-            )
-            .filter((media) => this.matches(media, request));
+        // Results of all the queries, in order of relevance, without duplicates.
+        const results = [
+            ...new Map(
+                responses.flat().map((result) => [result.id, result]),
+            ).values(),
+        ];
+
+        let media = this.mapper.mapArray(
+            results,
+            StreamingCommunityMediaDto,
+            ProviderMediaDto,
+        );
+
+        // Search results have no IDs: to match by ID, load the title page of
+        // the first candidates of the requested type.
+        if (this.hasIds(request)) {
+            const type =
+                request.type === SearchMediaType.MOVIE ? 'movie' : 'tv';
+
+            media = await this.withTitleDetails(
+                media
+                    .filter((item) => item.type === type)
+                    .slice(0, MAX_ID_MATCH_CANDIDATES),
+                limit,
+            );
+        }
+
+        media = media.filter((item) => this.matches(item, request));
 
         this.logger.debug(
-            `Found ${media.length} matching media on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
+            `Found ${media.length} matching media on StreamingCommunity for Queries=${queries.join(' | ')}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}`,
         );
 
         return (
@@ -125,6 +177,45 @@ export class StreamingCommunityProvider extends BaseProvider {
                 media.map((item) => this.searchMedia(item, request, limit)),
             )
         ).flat();
+    }
+
+    private hasIds(request: SearchRequestDto): boolean {
+        return (
+            request.tmdbId !== undefined ||
+            request.imdbId !== undefined ||
+            request.tvdbId !== undefined
+        );
+    }
+
+    /**
+     * Complete the given media with the details of their title page
+     * (IDs and original name). A media whose page can't be loaded is kept
+     * as it is, and will be matched by title.
+     */
+    private async withTitleDetails(
+        media: ProviderMediaDto[],
+        limit: Limiter,
+    ): Promise<ProviderMediaDto[]> {
+        return Promise.all(
+            media.map(async (item) => {
+                try {
+                    const title = await limit(() =>
+                        this.client.getTitle(item.id),
+                    );
+
+                    return this.mapper.map(
+                        title,
+                        StreamingCommunityMediaDto,
+                        ProviderMediaDto,
+                    );
+                } catch (error) {
+                    this.logger.warn(
+                        `Could not load the title page of ${item.canonicalTitle}: ${String(error)}`,
+                    );
+                    return item;
+                }
+            }),
+        );
     }
 
     /**
