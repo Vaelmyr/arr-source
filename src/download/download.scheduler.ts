@@ -9,7 +9,22 @@ import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import { DownloadWorker } from './download.worker.js';
-import { compareByRunOrder } from './download.priority.js';
+import {
+    compareByRunOrder,
+    DownloadPriority,
+    getEffectivePriority,
+} from './download.priority.js';
+
+interface QueueEntry {
+    /** See `DownloadPriority`. */
+    priority: number;
+    order: number;
+}
+
+/** Forced downloads run even when the queue is paused or full. */
+function isForced(priority: number): boolean {
+    return getEffectivePriority(priority) === DownloadPriority.FORCE;
+}
 
 @Injectable()
 export class DownloadScheduler implements OnApplicationBootstrap {
@@ -21,10 +36,18 @@ export class DownloadScheduler implements OnApplicationBootstrap {
      * Downloads waiting for a free slot, by ID: the next one to run is the one
      * with the highest priority and, with the same priority, the first added.
      */
-    private pending = new Map<string, { priority: number; order: number }>();
-    private nextOrder = 0;
+    private pending = new Map<string, QueueEntry>();
 
-    private running = new Set<string>();
+    private running = new Map<string, QueueEntry>();
+
+    /**
+     * Running downloads being paused or cancelled on their own: once stopped,
+     * they don't go back to the pending queue.
+     */
+    private dropOnStop = new Set<string>();
+
+    /** Whether the whole queue is paused. Not persisted across restarts. */
+    private paused = false;
 
     constructor(
         private readonly config: ConfigService,
@@ -56,6 +79,7 @@ export class DownloadScheduler implements OnApplicationBootstrap {
             select: {
                 id: true,
                 priority: true,
+                createdAt: true,
             },
             where: {
                 status: DownloadStatus.QUEUED,
@@ -68,26 +92,38 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         this.logger.debug(`Found ${downloads.length} downloads to reconcile.`);
 
         for (const download of downloads) {
-            this.enqueue(download.id, download.priority);
+            this.enqueue(download);
         }
     }
 
     /**
-     * Queue a download, to run when a slot is free according to its priority.
-     *
-     * @param priority See `DownloadPriority`.
+     * Queue a download, to run when a slot is free: by priority (see
+     * `DownloadPriority`) and, with the same priority, by the time it was
+     * added, as in the queue listing.
      */
-    public enqueue(downloadId: string, priority: number): void {
+    public enqueue(download: {
+        id: string;
+        priority: number;
+        createdAt: Date;
+    }): void {
         this.logger.debug(
-            `Enqueuing download with ID=${downloadId}, Priority=${priority}`,
+            `Enqueuing download with ID=${download.id}, Priority=${download.priority}`,
         );
 
-        const payload: DownloadQueuedEventPayload = { downloadId, priority };
+        const payload: DownloadQueuedEventPayload = {
+            downloadId: download.id,
+            priority: download.priority,
+            order: download.createdAt.getTime(),
+        };
         this.eventEmitter.emit(DownloadEvent.QUEUED, payload);
     }
 
     @OnEvent(DownloadEvent.QUEUED)
-    handleQueued({ downloadId, priority }: DownloadQueuedEventPayload): void {
+    handleQueued({
+        downloadId,
+        priority,
+        order,
+    }: DownloadQueuedEventPayload): void {
         if (this.pending.has(downloadId)) {
             this.logger.warn(
                 `Download ${downloadId} is already in the pending queue.`,
@@ -104,10 +140,73 @@ export class DownloadScheduler implements OnApplicationBootstrap {
             `Adding download ${downloadId} to the pending queue.`,
         );
 
-        this.pending.set(downloadId, {
-            priority,
-            order: this.nextOrder++,
-        });
+        this.pending.set(downloadId, { priority, order });
+
+        this.schedule();
+    }
+
+    /** Whether the whole queue is paused: only forced downloads run. */
+    public get isPaused(): boolean {
+        return this.paused;
+    }
+
+    /**
+     * Pause the whole queue: the running downloads, except the forced ones,
+     * are interrupted and go back to the pending queue, keeping their files.
+     */
+    public pauseAll(): void {
+        this.logger.log('Pausing the download queue.');
+        this.paused = true;
+
+        for (const [downloadId, entry] of this.running) {
+            if (!isForced(entry.priority)) {
+                this.worker.interrupt(downloadId);
+            }
+        }
+    }
+
+    /** Resume the whole queue. */
+    public resumeAll(): void {
+        this.logger.log('Resuming the download queue.');
+        this.paused = false;
+        this.schedule();
+    }
+
+    /**
+     * Take a download out of the queue, interrupting it if it is running and
+     * keeping its files: it runs again only when it is enqueued again.
+     * The caller sets its row to `PAUSED`.
+     */
+    public pause(downloadId: string): void {
+        this.pending.delete(downloadId);
+
+        if (this.running.has(downloadId)) {
+            this.dropOnStop.add(downloadId);
+            this.worker.interrupt(downloadId);
+        }
+    }
+
+    /**
+     * Change the priority of a queued or running download.
+     *
+     * @param priority See `DownloadPriority`.
+     */
+    public setPriority(downloadId: string, priority: number): void {
+        const pending = this.pending.get(downloadId);
+        const running = this.running.get(downloadId);
+
+        if (pending) {
+            pending.priority = priority;
+        }
+
+        if (running) {
+            running.priority = priority;
+
+            // No longer forced while the queue is paused.
+            if (this.paused && !isForced(priority)) {
+                this.worker.interrupt(downloadId);
+            }
+        }
 
         this.schedule();
     }
@@ -120,6 +219,7 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         this.pending.delete(downloadId);
 
         if (this.running.has(downloadId)) {
+            this.dropOnStop.add(downloadId);
             this.worker.cancel(downloadId);
         }
     }
@@ -131,50 +231,50 @@ export class DownloadScheduler implements OnApplicationBootstrap {
         this.logger.debug(`Download ${downloadId} finished.`);
 
         this.running.delete(downloadId);
+        this.dropOnStop.delete(downloadId);
         this.schedule();
     }
 
-    @OnEvent(DownloadEvent.PAUSED)
-    handlePaused({ downloadId }: DownloadEventPayload): void {
-        this.logger.debug(`Download ${downloadId} paused.`);
+    @OnEvent(DownloadEvent.INTERRUPTED)
+    handleInterrupted({ downloadId }: DownloadEventPayload): void {
+        this.logger.debug(`Download ${downloadId} interrupted.`);
 
-        this.pending.delete(downloadId);
+        const entry = this.running.get(downloadId);
+        this.running.delete(downloadId);
 
-        if (this.running.has(downloadId)) {
-            // await this.worker.pause(downloadId);
-            this.running.delete(downloadId);
+        // Interrupted by a pause of the whole queue: back to the pending
+        // queue, in its original place.
+        if (!this.dropOnStop.delete(downloadId) && entry) {
+            this.pending.set(downloadId, entry);
         }
 
         this.schedule();
     }
 
-    @OnEvent(DownloadEvent.RESUMED)
-    async handleResumed({ downloadId }: DownloadEventPayload): Promise<void> {
-        this.logger.debug(`Download ${downloadId} resumed.`);
-
-        const download = await this.prisma.download.findUnique({
-            select: { priority: true },
-            where: { id: downloadId },
-        });
-
-        if (download) {
-            this.enqueue(downloadId, download.priority);
-        }
-    }
-
+    /**
+     * Start the next pending downloads while there are free slots and the
+     * queue is not paused. Forced downloads start anyway.
+     */
     private schedule(): void {
-        while (
-            this.running.size < this.MAX_CONCURRENT_DOWNLOADS &&
-            this.pending.size > 0
-        ) {
-            const downloadId = this.getNextPending();
+        for (;;) {
+            const next = this.getNextPending();
 
-            if (!downloadId) {
+            if (!next) {
+                break;
+            }
+
+            const [downloadId, entry] = next;
+
+            if (
+                !isForced(entry.priority) &&
+                (this.paused ||
+                    this.running.size >= this.MAX_CONCURRENT_DOWNLOADS)
+            ) {
                 break;
             }
 
             this.pending.delete(downloadId);
-            this.running.add(downloadId);
+            this.running.set(downloadId, entry);
 
             this.logger.debug(
                 `Starting download ${downloadId}. Running=${this.running.size}, Pending=${this.pending.size}`,
@@ -185,8 +285,8 @@ export class DownloadScheduler implements OnApplicationBootstrap {
     }
 
     /** The pending download to run next. */
-    private getNextPending(): string | undefined {
-        let next: [string, { priority: number; order: number }] | undefined;
+    private getNextPending(): [string, QueueEntry] | undefined {
+        let next: [string, QueueEntry] | undefined;
 
         for (const entry of this.pending) {
             if (!next || compareByRunOrder(entry[1], next[1]) < 0) {
@@ -194,6 +294,6 @@ export class DownloadScheduler implements OnApplicationBootstrap {
             }
         }
 
-        return next?.[0];
+        return next;
     }
 }

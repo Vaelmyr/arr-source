@@ -4,8 +4,8 @@ import { Download, DownloadStatus } from '../generated/prisma/client.js';
 export enum DownloadEvent {
     QUEUED = 'download.queued',
     STARTED = 'download.started',
-    PAUSED = 'download.paused',
-    RESUMED = 'download.resumed',
+    /** The worker stopped a download keeping its files, to resume it later. */
+    INTERRUPTED = 'download.interrupted',
     COMPLETED = 'download.completed',
     FAILED = 'download.failed',
     CANCELLED = 'download.cancelled',
@@ -50,4 +50,6 @@ export class DownloadEventPayload {
 export class DownloadQueuedEventPayload extends DownloadEventPayload {
     /** See `DownloadPriority`. */
     priority: number;
+    /** Run order among the downloads with the same priority: lowest first. */
+    order: number;
 }

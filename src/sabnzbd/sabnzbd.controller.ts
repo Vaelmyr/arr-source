@@ -17,6 +17,9 @@ import {
     SabnzbdHistoryDeleteResponseDto,
     SabnzbdQueueResponseDto,
     SabnzbdQueueDeleteResponseDto,
+    SabnzbdQueuePauseResponseDto,
+    SabnzbdQueuePriorityResponseDto,
+    SabnzbdPauseResponseDto,
     SabnzbdVersionResponseDto,
     type SabnzbdApiQuery,
 } from './sabnzbd.types.js';
@@ -46,6 +49,9 @@ export class SabnzbdController {
         | SabnzbdGetConfigResponseDto
         | SabnzbdQueueResponseDto
         | SabnzbdQueueDeleteResponseDto
+        | SabnzbdQueuePauseResponseDto
+        | SabnzbdQueuePriorityResponseDto
+        | SabnzbdPauseResponseDto
         | SabnzbdHistoryResponseDto
         | SabnzbdHistoryDeleteResponseDto
     > {
@@ -62,9 +68,19 @@ export class SabnzbdController {
                 return this.sabnzbdService.version();
             case SabnzbdApiMode.GET_CONFIG:
                 return this.sabnzbdService.getConfig();
+            case SabnzbdApiMode.PAUSE:
+                return this.sabnzbdService.pauseAll();
+            case SabnzbdApiMode.RESUME:
+                return this.sabnzbdService.resumeAll();
             case SabnzbdApiMode.QUEUE:
                 if (query.name === 'delete') {
                     return this.sabnzbdService.deleteQueue(query);
+                } else if (query.name === 'pause') {
+                    return this.sabnzbdService.pauseQueue(query);
+                } else if (query.name === 'resume') {
+                    return this.sabnzbdService.resumeQueue(query);
+                } else if (query.name === 'priority') {
+                    return this.sabnzbdService.setPriority(query);
                 } else if (action) {
                     this.logger.warn(
                         `Unsupported queue action: ${String(action)}. Returning empty response.`,

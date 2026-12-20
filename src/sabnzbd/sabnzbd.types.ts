@@ -17,6 +17,8 @@ export enum SabnzbdApiMode {
     QUEUE = 'queue',
     HISTORY = 'history',
     RETRY = 'retry',
+    PAUSE = 'pause',
+    RESUME = 'resume',
 }
 
 export enum SabnzbdDownloadStatus {
@@ -42,6 +44,9 @@ export type SabnzbdApiQuery =
     | SabnzbdAddFileQueryDto
     | SabnzbdQueueQueryDto
     | SabnzbdQueueDeleteQueryDto
+    | SabnzbdQueuePauseQueryDto
+    | SabnzbdQueuePriorityQueryDto
+    | SabnzbdPauseQueryDto
     | SabnzbdHistoryQueryDto
     | SabnzbdHistoryDeleteQueryDto;
 
@@ -141,6 +146,52 @@ export class SabnzbdQueueDeleteQueryDto extends SabnzbdBaseQueryDto {
 export class SabnzbdQueueDeleteResponseDto {
     status: boolean;
     nzo_ids: string[];
+}
+
+/**
+ * `mode=queue&name=pause|resume`: pause or resume items of the queue.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api
+ */
+export class SabnzbdQueuePauseQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.QUEUE;
+    declare name: 'pause' | 'resume';
+
+    value: string;
+}
+
+export class SabnzbdQueuePauseResponseDto {
+    status: boolean;
+    nzo_ids: string[];
+}
+
+/**
+ * `mode=queue&name=priority`: change the priority of items of the queue.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api
+ */
+export class SabnzbdQueuePriorityQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.QUEUE;
+    declare name: 'priority';
+
+    value: string;
+    /** See `DownloadPriority`. */
+    value2: string;
+}
+
+export class SabnzbdQueuePriorityResponseDto {
+    /** New position of the (first) item in the queue, from 0. */
+    position: number;
+}
+
+/**
+ * `mode=pause|resume`: pause or resume the whole queue.
+ * @see https://sabnzbd.org/wiki/configuration/5.1/api
+ */
+export class SabnzbdPauseQueryDto extends SabnzbdBaseQueryDto {
+    declare mode: SabnzbdApiMode.PAUSE | SabnzbdApiMode.RESUME;
+}
+
+export class SabnzbdPauseResponseDto {
+    status: boolean;
 }
 
 export class SabnzbdQueueResponseDto {

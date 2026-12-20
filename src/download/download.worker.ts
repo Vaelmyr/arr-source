@@ -30,6 +30,17 @@ class ShutdownAbortError extends Error {
     }
 }
 
+/**
+ * Abort reason of the downloads paused while running: their files are kept
+ * and their rows go back to `QUEUED`, unless already set to `PAUSED`.
+ */
+class InterruptAbortError extends Error {
+    constructor() {
+        super('Download interrupted');
+        this.name = InterruptAbortError.name;
+    }
+}
+
 @Injectable()
 export class DownloadWorker implements OnModuleDestroy {
     private readonly logger = new Logger(DownloadWorker.name);
@@ -90,6 +101,26 @@ export class DownloadWorker implements OnModuleDestroy {
 
         this.logger.debug(`Cancelling download ${downloadId}`);
         controller.abort();
+
+        return true;
+    }
+
+    /**
+     * Stop a running download keeping its files, so that it resumes from the
+     * segments already downloaded. The worker emits `DownloadEvent.INTERRUPTED`
+     * once it has stopped.
+     *
+     * @returns `true` if the download was running and has been interrupted.
+     */
+    public interrupt(downloadId: string): boolean {
+        const controller = this.controllers.get(downloadId);
+
+        if (!controller) {
+            return false;
+        }
+
+        this.logger.debug(`Interrupting download ${downloadId}`);
+        controller.abort(new InterruptAbortError());
 
         return true;
     }
@@ -299,6 +330,28 @@ export class DownloadWorker implements OnModuleDestroy {
                 `Download with ID '${downloadId}' interrupted, it will resume on the next start.`,
             );
             return DownloadEvent.CANCELLED;
+        }
+
+        // Paused: keep the files and give the download back to the queue,
+        // unless it has been paused on its own (its row is already `PAUSED`).
+        if (signal.reason instanceof InterruptAbortError) {
+            this.logger.log(`Download with ID '${downloadId}' interrupted.`);
+
+            try {
+                await this.prisma.download.updateMany({
+                    where: {
+                        id: downloadId,
+                        status: DownloadStatus.DOWNLOADING,
+                    },
+                    data: { status: DownloadStatus.QUEUED, speed: null },
+                });
+            } catch (updateError) {
+                this.logger.error(
+                    `Could not re-queue download '${downloadId}': ${String(updateError)}`,
+                );
+            }
+
+            return DownloadEvent.INTERRUPTED;
         }
 
         // Cancelled: the row is deleted by whoever cancelled it.

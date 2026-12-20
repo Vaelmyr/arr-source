@@ -11,6 +11,11 @@ import {
     type SabnzbdQueueDeleteResponseDto,
     type SabnzbdHistoryDeleteQueryDto,
     type SabnzbdHistoryDeleteResponseDto,
+    type SabnzbdPauseResponseDto,
+    type SabnzbdQueuePauseQueryDto,
+    type SabnzbdQueuePauseResponseDto,
+    type SabnzbdQueuePriorityQueryDto,
+    type SabnzbdQueuePriorityResponseDto,
     SabnzbdQueueSlotDto,
     SabnzbdHistoryResponseDto,
     SabnzbdHistorySlotDto,
@@ -29,7 +34,10 @@ import { validateSync } from 'class-validator';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
 import type { BaseProvider } from '../providers/base.provider.js';
 import { DownloadDto } from '../download/download.types.js';
-import { compareByRunOrder } from '../download/download.priority.js';
+import {
+    compareByRunOrder,
+    DownloadPriority,
+} from '../download/download.priority.js';
 import { findAncestorDir, isPathInside } from '../common/path.utils.js';
 import { ConfigService } from '@nestjs/config';
 
@@ -198,6 +206,10 @@ export class SabnzbdService {
             fileName,
         );
 
+        // The `Paused` priority adds the download paused, with the default
+        // priority once resumed.
+        const isPaused = query.priority === DownloadPriority.PAUSED;
+
         const download = await this.prisma.download.create({
             data: {
                 id: downloadId,
@@ -208,12 +220,16 @@ export class SabnzbdService {
                 outputPath,
                 downloadRef: data as InputJsonObject,
                 category: query.cat,
-                priority: query.priority,
-                status: DownloadStatus.QUEUED,
+                priority: isPaused ? DownloadPriority.DEFAULT : query.priority,
+                status: isPaused
+                    ? DownloadStatus.PAUSED
+                    : DownloadStatus.QUEUED,
             },
         });
 
-        this.downloadScheduler.enqueue(download.id, download.priority);
+        if (!isPaused) {
+            this.downloadScheduler.enqueue(download);
+        }
 
         this.logger.debug(
             `Created download entry with ID '${download.id}' for provider '${providerId}' and item '${title}'`,
@@ -231,6 +247,32 @@ export class SabnzbdService {
      * @see https://sabnzbd.org/wiki/configuration/5.1/api#queue
      */
     async queue(): Promise<SabnzbdQueueResponseDto> {
+        const downloads = await this.getQueueDownloads();
+
+        const slots = downloads.map((download, index) =>
+            this.mapper.map(download, DownloadDto, SabnzbdQueueSlotDto, {
+                extraArgs: () => ({ index }),
+            }),
+        );
+
+        this.logger.debug(
+            `Returning ${slots.length} slots in the queue response for SABnzbd`,
+            JSON.stringify(slots, undefined, 2),
+        );
+
+        return {
+            queue: {
+                paused: this.downloadScheduler.isPaused,
+                slots,
+            },
+        };
+    }
+
+    /**
+     * The downloads of the queue in run order: the running ones first,
+     * then the waiting and paused ones by priority.
+     */
+    private async getQueueDownloads() {
         const downloads = await this.prisma.download.findMany({
             where: {
                 status: {
@@ -246,7 +288,7 @@ export class SabnzbdService {
             },
         });
 
-        downloads.sort(
+        return downloads.sort(
             (a, b) =>
                 Number(b.status === DownloadStatus.DOWNLOADING) -
                     Number(a.status === DownloadStatus.DOWNLOADING) ||
@@ -255,24 +297,181 @@ export class SabnzbdService {
                     { priority: b.priority, order: b.createdAt.getTime() },
                 ),
         );
+    }
 
-        const slots = downloads.map((download, index) =>
-            this.mapper.map(download, DownloadDto, SabnzbdQueueSlotDto, {
-                extraArgs: () => ({ index }),
-            }),
-        );
+    /**
+     * Pause the whole queue: only forced downloads keep running.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    pauseAll(): SabnzbdPauseResponseDto {
+        this.downloadScheduler.pauseAll();
+        return { status: true };
+    }
 
-        this.logger.debug(
-            `Returning ${slots.length} slots in the queue response for SABnzbd`,
-            JSON.stringify(slots, undefined, 2),
-        );
+    /**
+     * Resume the whole queue.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    resumeAll(): SabnzbdPauseResponseDto {
+        this.downloadScheduler.resumeAll();
+        return { status: true };
+    }
+
+    /**
+     * Pause items of the queue, interrupting them if they are running:
+     * their files are kept, so they resume where they stopped.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    async pauseQueue(
+        query: SabnzbdQueuePauseQueryDto,
+    ): Promise<SabnzbdQueuePauseResponseDto> {
+        return {
+            status: true,
+            nzo_ids: await this.pauseDownloads(
+                this.parseNzoIds(query.value, 'Invalid queue item ID'),
+            ),
+        };
+    }
+
+    /**
+     * Resume paused items of the queue.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    async resumeQueue(
+        query: SabnzbdQueuePauseQueryDto,
+    ): Promise<SabnzbdQueuePauseResponseDto> {
+        return {
+            status: true,
+            nzo_ids: await this.resumeDownloads(
+                this.parseNzoIds(query.value, 'Invalid queue item ID'),
+            ),
+        };
+    }
+
+    /**
+     * Change the priority of items of the queue. `Paused` pauses them,
+     * keeping their priority, and `Force` also resumes them.
+     * @see https://sabnzbd.org/wiki/configuration/5.1/api
+     */
+    async setPriority(
+        query: SabnzbdQueuePriorityQueryDto,
+    ): Promise<SabnzbdQueuePriorityResponseDto> {
+        const ids = this.parseNzoIds(query.value, 'Invalid queue item ID');
+        const priority = this.parsePriority(query.value2);
+
+        if (priority === DownloadPriority.PAUSED) {
+            await this.pauseDownloads(ids);
+        } else {
+            const downloads = await this.prisma.download.findMany({
+                select: { id: true },
+                where: {
+                    id: { in: ids },
+                    status: {
+                        in: [
+                            DownloadStatus.QUEUED,
+                            DownloadStatus.DOWNLOADING,
+                            DownloadStatus.PAUSED,
+                        ],
+                    },
+                },
+            });
+
+            await this.prisma.download.updateMany({
+                where: { id: { in: downloads.map((download) => download.id) } },
+                data: { priority },
+            });
+
+            for (const download of downloads) {
+                this.downloadScheduler.setPriority(download.id, priority);
+            }
+
+            if (priority === DownloadPriority.FORCE) {
+                await this.resumeDownloads(ids);
+            }
+        }
+
+        const queue = await this.getQueueDownloads();
 
         return {
-            queue: {
-                paused: false,
-                slots,
-            },
+            position: queue.findIndex((download) => download.id === ids[0]),
         };
+    }
+
+    /**
+     * Pause the given queued or running downloads, returning their IDs.
+     */
+    private async pauseDownloads(ids: string[]): Promise<string[]> {
+        const status = {
+            in: [DownloadStatus.QUEUED, DownloadStatus.DOWNLOADING],
+        };
+
+        const downloads = await this.prisma.download.findMany({
+            select: { id: true },
+            where: { id: { in: ids }, status },
+        });
+
+        const pausedIds = downloads.map((download) => download.id);
+
+        // Set before interrupting the running ones, so that the worker
+        // doesn't put them back in the queue.
+        await this.prisma.download.updateMany({
+            where: { id: { in: pausedIds }, status },
+            data: { status: DownloadStatus.PAUSED, speed: null },
+        });
+
+        for (const id of pausedIds) {
+            this.downloadScheduler.pause(id);
+        }
+
+        this.logger.debug(
+            `Paused ${pausedIds.length} item(s) of the queue: ${pausedIds.join(', ')}`,
+        );
+
+        return pausedIds;
+    }
+
+    /**
+     * Resume the given paused downloads, returning their IDs.
+     */
+    private async resumeDownloads(ids: string[]): Promise<string[]> {
+        const downloads = await this.prisma.download.findMany({
+            select: { id: true, priority: true, createdAt: true },
+            where: { id: { in: ids }, status: DownloadStatus.PAUSED },
+        });
+
+        const resumedIds = downloads.map((download) => download.id);
+
+        await this.prisma.download.updateMany({
+            where: { id: { in: resumedIds }, status: DownloadStatus.PAUSED },
+            data: { status: DownloadStatus.QUEUED },
+        });
+
+        for (const download of downloads) {
+            this.downloadScheduler.enqueue(download);
+        }
+
+        this.logger.debug(
+            `Resumed ${resumedIds.length} item(s) of the queue: ${resumedIds.join(', ')}`,
+        );
+
+        return resumedIds;
+    }
+
+    /**
+     * Parse a priority, as sent in the `value2` parameter (see `DownloadPriority`).
+     */
+    private parsePriority(value: unknown): DownloadPriority {
+        const priority = Number(value);
+
+        if (
+            typeof value !== 'string' ||
+            value.trim() === '' ||
+            !Object.values(DownloadPriority).includes(priority)
+        ) {
+            throw new BadRequestException('Invalid priority');
+        }
+
+        return priority as DownloadPriority;
     }
 
     /**
