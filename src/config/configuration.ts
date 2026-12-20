@@ -215,7 +215,8 @@ export class EnvConfigDto {
     BROWSE_SERIES_LIMIT: number = 10;
 
     /**
-     * Number of latest episodes per TV show included in a browse search.
+     * Number of latest episodes per TV show included in a browse search,
+     * and in a search without a season (e.g. by title only).
      */
     @Type(() => Number)
     @IsInt()

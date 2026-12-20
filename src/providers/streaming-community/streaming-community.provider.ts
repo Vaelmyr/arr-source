@@ -49,7 +49,10 @@ export class StreamingCommunityProvider extends BaseProvider {
     /** Language of the streams without separate audio tracks. */
     private readonly audioLanguage: string;
 
-    /** TV shows and episodes per TV show included in a browse (RSS) search. */
+    /**
+     * TV shows and episodes per TV show included in a browse (RSS) search.
+     * The episodes per TV show also limit the searches without a season.
+     */
     private readonly browseSeriesLimit: number;
     private readonly browseEpisodesPerSeries: number;
 
@@ -219,14 +222,8 @@ export class StreamingCommunityProvider extends BaseProvider {
         return Promise.all(
             media.map(async (item) => {
                 try {
-                    const title = await this.cache.get(
-                        this.cacheKey('title', item.id),
-                        this.cacheTtl.title,
-                        () => this.client.getTitle(item.id),
-                    );
-
                     return this.mapper.map(
-                        title,
+                        await this.getTitle(item.id),
                         StreamingCommunityMediaDto,
                         ProviderMediaDto,
                     );
@@ -237,6 +234,15 @@ export class StreamingCommunityProvider extends BaseProvider {
                     return item;
                 }
             }),
+        );
+    }
+
+    /** Get the title page of a media. */
+    private getTitle(mediaId: string): Promise<StreamingCommunityMediaDto> {
+        return this.cache.get(
+            this.cacheKey('title', mediaId),
+            this.cacheTtl.title,
+            () => this.client.getTitle(mediaId),
         );
     }
 
@@ -282,7 +288,8 @@ export class StreamingCommunityProvider extends BaseProvider {
 
     /**
      * Get the releases of a matching media: the requested episode,
-     * or all the episodes of the requested season.
+     * all the episodes of the requested season or, without a season,
+     * the latest episodes.
      */
     private async searchMedia(
         item: ProviderMediaDto,
@@ -296,8 +303,12 @@ export class StreamingCommunityProvider extends BaseProvider {
             return [];
         }
 
-        if (item.type !== 'tv' || request.seasonNumber === undefined) {
+        if (item.type !== 'tv') {
             return [];
+        }
+
+        if (request.seasonNumber === undefined) {
+            return this.searchLatestEpisodes(item);
         }
 
         return this.searchSeason(item, request.seasonNumber, (episodes) =>
@@ -307,6 +318,36 @@ export class StreamingCommunityProvider extends BaseProvider {
                           Number(episode.number) === request.episodeNumber,
                   )
                 : episodes,
+        );
+    }
+
+    /**
+     * Get the releases of the latest episodes of a TV show, as in the RSS
+     * feed, for the searches without a season (e.g. by title only): all the
+     * episodes would take a request each.
+     */
+    private async searchLatestEpisodes(
+        item: ProviderMediaDto,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        let seasonsCount: number | undefined;
+
+        try {
+            // Search results have no season count: it is in the title page.
+            seasonsCount = (await this.getTitle(item.id)).seasons_count;
+        } catch (error) {
+            this.logger.warn(
+                `Could not load the title page of ${item.canonicalTitle}: ${String(error)}`,
+            );
+            return [];
+        }
+
+        if (!seasonsCount || seasonsCount < 1) {
+            this.logger.debug(`No seasons found for ${item.canonicalTitle}`);
+            return [];
+        }
+
+        return this.searchSeason(item, seasonsCount, (episodes) =>
+            episodes.slice(-this.browseEpisodesPerSeries),
         );
     }
 
