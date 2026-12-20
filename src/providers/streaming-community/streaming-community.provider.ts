@@ -458,6 +458,7 @@ export class StreamingCommunityProvider extends BaseProvider {
                 episodeNumber: episode.number,
 
                 quality: stream.quality,
+                size: this.estimateSize(episode.duration, stream.bandwidth),
 
                 publishedAt: Number.isFinite(publishedAt.getTime())
                     ? publishedAt
@@ -474,6 +475,30 @@ export class StreamingCommunityProvider extends BaseProvider {
             );
             return [];
         }
+    }
+
+    /**
+     * Estimate the size of a release, in bytes, from the duration of the
+     * episode (in minutes) and the bandwidth of the stream (in bits per
+     * second), which includes its audio. The size is unknown before
+     * downloading, but clients filter the releases by size.
+     */
+    private estimateSize(
+        durationMinutes: number | undefined,
+        bandwidth: number | undefined,
+    ): number | undefined {
+        if (
+            !durationMinutes ||
+            !bandwidth ||
+            !Number.isFinite(durationMinutes) ||
+            !Number.isFinite(bandwidth) ||
+            durationMinutes <= 0 ||
+            bandwidth <= 0
+        ) {
+            return undefined;
+        }
+
+        return Math.round((durationMinutes * 60 * bandwidth) / 8);
     }
 
     /**

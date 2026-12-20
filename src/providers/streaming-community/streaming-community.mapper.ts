@@ -96,6 +96,10 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                     mapFrom((s) => s.quality),
                 ),
                 forMember(
+                    (d) => d.size,
+                    mapFrom((s) => s.size),
+                ),
+                forMember(
                     (d) => d.publishedAt,
                     mapFrom((s) => s.publishedAt),
                 ),

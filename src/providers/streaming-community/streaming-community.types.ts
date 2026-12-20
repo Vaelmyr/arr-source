@@ -55,6 +55,8 @@ export class StreamingCommunityEpisodeDto {
 
     quality?: string;
     size?: number;
+    /** In minutes. */
+    duration?: number;
 
     created_at?: string;
     updated_at?: string;
@@ -81,6 +83,8 @@ export class StreamingCommunityReleaseDto {
     episodeNumber?: string | number;
 
     quality?: string;
+    /** Estimated, in bytes. */
+    size?: number;
 
     publishedAt?: Date;
 

@@ -55,7 +55,7 @@ export class ProvidersMapper extends AutomapperProfile {
                     (d) => d.enclosure,
                     mapFrom((s) => ({
                         url: this.buildDownloadUrl(s),
-                        length: 0,
+                        length: s.size ?? 0,
                         type: 'application/x-nzb',
                     })),
                 ),
