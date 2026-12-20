@@ -46,20 +46,3 @@ export class DownloadDto implements Download {
 export class DownloadEventPayload {
     downloadId: string;
 }
-
-export class DownloadResultDto {
-    outputPath: string;
-    totalBytes: bigint;
-}
-
-export class DownloadOptionsDto {
-    outputPath: string;
-    onProgress?: (progress: DownloadProgressDto) => void;
-    signal?: AbortSignal;
-}
-
-export class DownloadProgressDto {
-    outputBytes: bigint;
-    outTimeSeconds: number;
-    speed?: number;
-}

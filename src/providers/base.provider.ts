@@ -38,8 +38,14 @@ export abstract class BaseProvider {
         request: SearchRequestDto,
     ): Promise<ProviderReleaseDto[]>;
 
+    /**
+     * Resolve the stream to download for the given download reference.
+     *
+     * @param signal Aborts the requests when the download is cancelled.
+     */
     public abstract resolveDownload(
         downloadRef: ProviderBaseDownloadRefDto['data'],
+        signal?: AbortSignal,
     ): Promise<HlsStreamDto | undefined>;
 
     public abstract validateDownloadRef(data: unknown): boolean;

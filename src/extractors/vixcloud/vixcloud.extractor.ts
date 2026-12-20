@@ -1,10 +1,14 @@
 import { HttpService } from '@nestjs/axios';
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { firstValueFrom, map } from 'rxjs';
 import { Expression, parse, Pattern } from 'acorn';
 import { simple } from 'acorn-walk';
 import * as cheerio from 'cheerio';
-import { VixcloudWindowPropertiesDto } from './vixcloud.types.js';
+import {
+    VixcloudExtractOptionsDto,
+    VixcloudWindowPropertiesDto,
+} from './vixcloud.types.js';
 import { Parser as M3U8Parser } from 'm3u8-parser';
 import {
     HlsStreamAudioTrackDto,
@@ -16,9 +20,16 @@ import {
 export class VixcloudExtractor {
     private readonly logger = new Logger(VixcloudExtractor.name);
 
-    private readonly BASE_URL = 'https://vixcloud.co';
+    private readonly BASE_URL: string;
 
-    constructor(private readonly http: HttpService) {}
+    constructor(
+        private readonly http: HttpService,
+        config: ConfigService,
+    ) {
+        this.BASE_URL = new URL(
+            config.getOrThrow<string>('VIXCLOUD_URL'),
+        ).origin;
+    }
 
     /**
      * Checks if the given URL can be handled by this extractor.
@@ -31,7 +42,10 @@ export class VixcloudExtractor {
      * Fetch the m3u8 master playlist from the given URL, parse
      * it to return the available HLS streams.
      */
-    public async extract(url: string): Promise<Array<HlsStreamDto>> {
+    public async extract(
+        url: string,
+        { referer, signal }: VixcloudExtractOptionsDto = {},
+    ): Promise<Array<HlsStreamDto>> {
         this.logger.debug(`Extracting streams from: ${url}`);
 
         const properties = await firstValueFrom(
@@ -39,8 +53,11 @@ export class VixcloudExtractor {
                 .get(url, {
                     headers: {
                         Accept: 'text/html',
+                        // The embed page answers 403 without the embedding site as referer.
+                        ...(referer ? { Referer: referer } : {}),
                     },
                     responseType: 'text',
+                    signal,
                 })
                 .pipe(map((res) => this.parseWindowProperties(res.data))),
         );
@@ -90,6 +107,7 @@ export class VixcloudExtractor {
                         Accept: 'application/x-mpegURL',
                     },
                     responseType: 'text',
+                    signal,
                 })
                 .pipe(map((res) => this.parsePlaylist(res.data, playlistUrl))),
         );

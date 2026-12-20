@@ -1,11 +1,14 @@
 import { Logger } from '@nestjs/common';
-import { plainToInstance } from 'class-transformer';
+import { plainToInstance, Transform, Type } from 'class-transformer';
 import {
+    IsBoolean,
+    IsInt,
     IsNotEmpty,
     IsOptional,
     IsPort,
     IsString,
     IsUrl,
+    Min,
     validateSync,
 } from 'class-validator';
 import path from 'node:path';
@@ -59,6 +62,78 @@ export class EnvConfigDto {
     @IsString()
     @IsNotEmpty()
     DOWNLOAD_DIR?: string;
+
+    /**
+     * Number of HLS segments downloaded in parallel by each download.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    DOWNLOAD_SEGMENT_CONCURRENCY: number = 4;
+
+    /**
+     * Number of retries for a failed segment, playlist or key request.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    DOWNLOAD_SEGMENT_RETRIES: number = 3;
+
+    /**
+     * Maximum duration of a single segment, playlist or key request, in seconds.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    DOWNLOAD_SEGMENT_TIMEOUT_SECONDS: number = 30;
+
+    /**
+     * How many times in a row a download may re-resolve its source when the
+     * stream token expires (HTTP 401/403/404/410), without downloading anything
+     * in between. Long downloads may refresh any number of times overall.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(0)
+    DOWNLOAD_SOURCE_REFRESH_LIMIT: number = 3;
+
+    /**
+     * Delete the temporary files of a download when it fails.
+     * When `false`, they are kept in `.partial/<id>/` until the history item is deleted.
+     */
+    @Transform(({ value }: { value: unknown }) => parseBoolean(value))
+    @IsBoolean()
+    DELETE_FILES_ON_FAILURE: boolean = true;
+
+    /**
+     * Base URL of StreamingCommunity, whose domain changes from time to time.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    STREAMING_COMMUNITY_URL: string = 'https://streamingcommunityz.here';
+
+    /**
+     * Base URL of VixCloud, the video host used by StreamingCommunity.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    VIXCLOUD_URL: string = 'https://vixcloud.cc';
+}
+
+function parseBoolean(value: unknown): unknown {
+    if (typeof value !== 'string') {
+        return value;
+    }
+
+    const normalized = value.trim().toLowerCase();
+
+    if (['true', '1', 'yes'].includes(normalized)) {
+        return true;
+    }
+
+    if (['false', '0', 'no'].includes(normalized)) {
+        return false;
+    }
+
+    return value;
 }
 
 export const validateEnv = (
@@ -76,5 +151,7 @@ export const validateEnv = (
 
     logger.log('Environment variables validated successfully');
 
-    return config;
+    // Return the converted values (numbers, booleans) and defaults, so that
+    // `ConfigService.get` doesn't return the raw strings of `process.env`.
+    return { ...config, ...env };
 };

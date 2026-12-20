@@ -1,4 +1,5 @@
 import { Injectable, Logger } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
 import { InjectMapper } from '@automapper/nestjs';
 import type { Mapper } from '@automapper/core';
 import { BaseProvider } from '../base.provider.js';
@@ -31,12 +32,19 @@ export class StreamingCommunityProvider extends BaseProvider {
         anime: false,
     };
 
+    /** Sent to VixCloud, which only serves its embeds to the embedding site. */
+    private readonly referer: string;
+
     constructor(
         @InjectMapper() private readonly mapper: Mapper,
         private readonly client: StreamingCommunityClient,
         private readonly vixcloudExtractor: VixcloudExtractor,
+        config: ConfigService,
     ) {
         super();
+
+        const baseUrl = config.getOrThrow<string>('STREAMING_COMMUNITY_URL');
+        this.referer = `${new URL(baseUrl).origin}/`;
     }
 
     public async search(
@@ -131,10 +139,10 @@ export class StreamingCommunityProvider extends BaseProvider {
                             continue;
                         }
 
-                        const hlsStreams =
-                            await this.vixcloudExtractor.extract(
-                                streamingServer,
-                            );
+                        const hlsStreams = await this.vixcloudExtractor.extract(
+                            streamingServer,
+                            { referer: this.referer },
+                        );
 
                         this.logger.debug(
                             `Extracted HLS streams for TV Show=${item.canonicalTitle}, Season=${season.number}, Episode=${episode.number}`,
@@ -233,6 +241,7 @@ export class StreamingCommunityProvider extends BaseProvider {
 
     public async resolveDownload(
         downloadRefData: StreamingCommunityDownloadRefDataDto,
+        signal?: AbortSignal,
     ): Promise<HlsStreamDto | undefined> {
         this.logger.debug(
             `Resolving download for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,
@@ -241,6 +250,7 @@ export class StreamingCommunityProvider extends BaseProvider {
         const streamingServer = await this.client.getEpisodeVideoServer(
             downloadRefData.titleId,
             downloadRefData.episodeId,
+            signal,
         );
 
         this.logger.debug(
@@ -255,8 +265,10 @@ export class StreamingCommunityProvider extends BaseProvider {
             return;
         }
 
-        const hlsStreams =
-            await this.vixcloudExtractor.extract(streamingServer);
+        const hlsStreams = await this.vixcloudExtractor.extract(
+            streamingServer,
+            { referer: this.referer, signal },
+        );
 
         this.logger.debug(
             `Extracted HLS streams for StreamingCommunity with DownloadRef=${JSON.stringify(downloadRefData)}`,

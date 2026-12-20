@@ -30,8 +30,8 @@ export class DownloadScheduler implements OnApplicationBootstrap {
 
     async onApplicationBootstrap() {
         // Downloads left in `DOWNLOADING` were interrupted by a shutdown/crash:
-        // reset them to `QUEUED` so the worker can claim and restart them
-        // (ffmpeg overwrites the partial temp file).
+        // reset them to `QUEUED` so the worker can claim and resume them
+        // from the segments already downloaded.
         const interrupted = await this.prisma.download.updateMany({
             where: { status: DownloadStatus.DOWNLOADING },
             data: { status: DownloadStatus.QUEUED },

@@ -59,6 +59,7 @@ export class StreamingCommunityClient {
     public async getEpisodeVideoServer(
         titleId: string,
         episodeId: number | string,
+        signal?: AbortSignal,
         locale = StreamingCommunityLocale.IT,
     ): Promise<string> {
         const iframeSrc = await firstValueFrom(
@@ -70,6 +71,7 @@ export class StreamingCommunityClient {
                             Accept: 'text/html',
                         },
                         responseType: 'text',
+                        signal,
                     },
                 )
                 .pipe(map((html) => this.parseIframe(html.data))),

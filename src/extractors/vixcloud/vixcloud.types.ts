@@ -23,3 +23,9 @@ export class VixcloudWindowPropertiesDto {
     thumbnailsUrl?: string;
     downloadUrl?: string;
 }
+
+export class VixcloudExtractOptionsDto {
+    /** URL of the page embedding the player, required by VixCloud. */
+    referer?: string;
+    signal?: AbortSignal;
+}

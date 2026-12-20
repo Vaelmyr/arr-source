@@ -1,30 +1,82 @@
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable, Logger, OnModuleDestroy } from '@nestjs/common';
+import { ConfigService } from '@nestjs/config';
+import { EventEmitter2 } from '@nestjs/event-emitter';
+import { mkdir, rename, rm } from 'node:fs/promises';
+import { dirname } from 'node:path';
 import { PrismaService } from '../prisma.service.js';
 import { DownloadStatus } from '../generated/prisma/enums.js';
 import { ProvidersRegistry } from '../providers/providers.registry.js';
-import { DownloadEvent } from './download.types.js';
-import { EventEmitter2 } from '@nestjs/event-emitter';
-import { FfmpegDownloader } from './downloaders/ffmpeg.downloader.js';
-import { mkdir, rename, rm } from 'node:fs/promises';
-import { dirname } from 'node:path';
 import { findAncestorDir } from '../common/path.utils.js';
+import { DownloadEvent } from './download.types.js';
+import { FfmpegMuxer } from './hls/ffmpeg.muxer.js';
+import { HlsPlaylistLoader } from './hls/hls-playlist.loader.js';
+import { HlsSegmentDownloader } from './hls/hls-segment.downloader.js';
+import {
+    getTrackDuration,
+    type HlsDownloadProgress,
+    type HlsSource,
+    HlsTrackKind,
+} from './hls/hls.types.js';
+
+/**
+ * Abort reason of the downloads interrupted by an application shutdown:
+ * their rows stay `DOWNLOADING` and their files are kept, so that they
+ * are re-queued and resumed on the next start.
+ */
+class ShutdownAbortError extends Error {
+    constructor() {
+        super('Application shutdown');
+        this.name = ShutdownAbortError.name;
+    }
+}
 
 @Injectable()
-export class DownloadWorker {
+export class DownloadWorker implements OnModuleDestroy {
     private readonly logger = new Logger(DownloadWorker.name);
 
     private readonly controllers = new Map<string, AbortController>();
+    private readonly runs = new Map<string, Promise<void>>();
+    private isShuttingDown = false;
+
+    private readonly deleteFilesOnFailure: boolean;
 
     constructor(
         private readonly prisma: PrismaService,
         private readonly providersRegistry: ProvidersRegistry,
         private readonly eventEmitter: EventEmitter2,
-        private readonly ffmpegDownloader: FfmpegDownloader,
-    ) {}
+        private readonly playlistLoader: HlsPlaylistLoader,
+        private readonly segmentDownloader: HlsSegmentDownloader,
+        private readonly muxer: FfmpegMuxer,
+        config: ConfigService,
+    ) {
+        this.deleteFilesOnFailure = config.getOrThrow<boolean>(
+            'DELETE_FILES_ON_FAILURE',
+        );
+    }
 
     /**
-     * Abort a running download. The worker stops ffmpeg, removes the
-     * temporary file and emits `DownloadEvent.CANCELLED` without touching
+     * Interrupt the running downloads, keeping their files so they are resumed
+     * on the next start, and wait for them to stop.
+     */
+    async onModuleDestroy(): Promise<void> {
+        this.isShuttingDown = true;
+
+        if (this.controllers.size > 0) {
+            this.logger.log(
+                `Interrupting ${this.controllers.size} running download(s), they will resume on the next start.`,
+            );
+        }
+
+        for (const controller of this.controllers.values()) {
+            controller.abort(new ShutdownAbortError());
+        }
+
+        await Promise.allSettled(this.runs.values());
+    }
+
+    /**
+     * Abort a running download. The worker stops it, removes its temporary
+     * files and emits `DownloadEvent.CANCELLED` without touching
      * the database row, which is owned by the caller.
      *
      * @returns `true` if the download was running and has been aborted.
@@ -43,9 +95,24 @@ export class DownloadWorker {
     }
 
     /**
-     * Run a download by claiming it, resolving the source, and downloading it using ffmpeg.
+     * Run a download: claim it, resolve its source, download the missing
+     * segments (resuming a previous attempt) and mux them with ffmpeg.
      */
-    public async run(downloadId: string): Promise<void> {
+    public run(downloadId: string): Promise<void> {
+        if (this.isShuttingDown) {
+            return Promise.resolve();
+        }
+
+        const run = this.execute(downloadId).finally(() => {
+            this.runs.delete(downloadId);
+        });
+
+        this.runs.set(downloadId, run);
+
+        return run;
+    }
+
+    private async execute(downloadId: string): Promise<void> {
         // Registered synchronously, so `cancel()` works as soon as `run()` is called.
         const controller = new AbortController();
         const { signal } = controller;
@@ -53,7 +120,7 @@ export class DownloadWorker {
 
         let claimedDownloadId: string | undefined;
         let tempPath: string | undefined;
-        let isCompleted = false;
+        let outcome: DownloadEvent;
 
         try {
             const download = await this.claim(downloadId);
@@ -66,104 +133,120 @@ export class DownloadWorker {
             claimedDownloadId = download.id;
             tempPath = download.tempPath ?? undefined;
 
-            const provider = this.providersRegistry.get(download.providerId);
-            const source = await provider.resolveDownload(download.downloadRef);
-            signal.throwIfAborted();
-
-            if (!source) {
-                throw new Error(
-                    `Failed to resolve download for Download ID '${downloadId}' using Provider ID '${download.providerId}'.`,
-                );
-            }
-
             if (!download.tempPath || !download.outputPath) {
                 throw new Error(
                     `Missing output paths for Download ID '${downloadId}'.`,
                 );
             }
 
-            const durationSeconds = await this.ffmpegDownloader.probeDuration(
-                source,
-                signal,
-            );
-            signal.throwIfAborted();
-
-            const initialEstimatedBytes =
-                durationSeconds !== undefined &&
-                source.bandwidth !== undefined &&
-                Number.isFinite(source.bandwidth) &&
-                source.bandwidth > 0
-                    ? BigInt(
-                          Math.ceil((durationSeconds * source.bandwidth) / 8),
-                      )
-                    : null;
-
-            if (durationSeconds !== undefined) {
-                await this.prisma.download.update({
-                    where: { id: download.id },
-                    data: {
-                        durationSeconds,
-                        estimatedBytes: initialEstimatedBytes,
-                    },
-                });
+            const tempDir = findAncestorDir(download.tempPath, download.id);
+            if (!tempDir) {
+                throw new Error(
+                    `Temporary path of Download ID '${downloadId}' is not inside its own directory.`,
+                );
             }
 
-            await mkdir(dirname(download.tempPath), { recursive: true });
+            const provider = this.providersRegistry.get(download.providerId);
+
+            const resolveSource = async (): Promise<HlsSource> => {
+                const stream = await provider.resolveDownload(
+                    download.downloadRef,
+                    signal,
+                );
+
+                if (!stream) {
+                    throw new Error(
+                        `Failed to resolve download for Download ID '${downloadId}' using Provider ID '${download.providerId}'.`,
+                    );
+                }
+
+                return this.playlistLoader.load(stream, signal);
+            };
+
+            const source = await resolveSource();
+            signal.throwIfAborted();
+
+            const video = source.tracks.find(
+                (track) => track.kind === HlsTrackKind.VIDEO,
+            );
+            const durationSeconds = video ? getTrackDuration(video) : 0;
+            const { bandwidth } = source.stream;
+
+            await this.prisma.download.update({
+                where: { id: download.id },
+                data: {
+                    durationSeconds,
+                    estimatedBytes:
+                        bandwidth !== undefined &&
+                        Number.isFinite(bandwidth) &&
+                        bandwidth > 0
+                            ? BigInt(
+                                  Math.ceil((durationSeconds * bandwidth) / 8),
+                              )
+                            : null,
+                },
+            });
 
             let progressUpdate = Promise.resolve();
             let lastProgressUpdate = 0;
-            let processedSeconds = 0;
 
-            const result = await this.ffmpegDownloader.download(source, {
-                outputPath: download.tempPath,
-                signal,
-                onProgress: (progress) => {
-                    processedSeconds = Math.max(
-                        processedSeconds,
-                        progress.outTimeSeconds,
-                    );
+            const onProgress = (progress: HlsDownloadProgress) => {
+                const now = Date.now();
+                if (now - lastProgressUpdate < 3_000) {
+                    return;
+                }
 
-                    this.logger.debug(
-                        `Download ${download.id}: ${progress.outputBytes} bytes`,
-                    );
+                lastProgressUpdate = now;
 
-                    const now = Date.now();
-                    if (now - lastProgressUpdate >= 3_000) {
-                        lastProgressUpdate = now;
-                        const currentProcessedSeconds = processedSeconds;
-                        const estimatedBytes = this.estimateTotalBytes(
-                            durationSeconds,
-                            currentProcessedSeconds,
-                            progress.outputBytes,
+                this.logger.debug(
+                    `Download ${download.id}: ${progress.completedSeconds.toFixed(0)}/${progress.totalSeconds.toFixed(0)}s, ${progress.downloadedBytes} bytes`,
+                );
+
+                progressUpdate = progressUpdate
+                    .then(async () => {
+                        await this.prisma.download.update({
+                            where: { id: download.id },
+                            data: {
+                                downloadedBytes: progress.downloadedBytes,
+                                processedSeconds: progress.completedSeconds,
+                                speed: progress.speed ?? null,
+                                estimatedBytes: this.estimateTotalBytes(
+                                    progress.totalSeconds,
+                                    progress.completedSeconds,
+                                    progress.downloadedBytes,
+                                ),
+                            },
+                        });
+                    })
+                    .catch((error: unknown) => {
+                        this.logger.warn(
+                            `Could not save progress for Download ID '${downloadId}': ${String(error)}`,
                         );
+                    });
+            };
 
-                        progressUpdate = progressUpdate
-                            .then(async () => {
-                                await this.prisma.download.update({
-                                    where: { id: download.id },
-                                    data: {
-                                        downloadedBytes: progress.outputBytes,
-                                        processedSeconds:
-                                            currentProcessedSeconds,
-                                        speed: progress.speed ?? null,
-                                        estimatedBytes,
-                                    },
-                                });
-                            })
-                            .catch((error: unknown) => {
-                                this.logger.warn(
-                                    `Could not save progress for Download ID '${downloadId}': ${String(error)}`,
-                                );
-                            });
-                    }
-                },
+            const localTracks = await this.segmentDownloader.download(source, {
+                dir: tempDir,
+                signal,
+                refresh: resolveSource,
+                onProgress,
             });
 
             await progressUpdate;
             signal.throwIfAborted();
 
+            this.logger.debug(`Download ${download.id}: muxing tracks`);
+
+            const totalBytes = await this.muxer.mux(
+                localTracks,
+                source.stream,
+                download.tempPath,
+                signal,
+            );
+            signal.throwIfAborted();
+
             await mkdir(dirname(download.outputPath), { recursive: true });
-            await rename(result.outputPath, download.outputPath);
+            await rename(download.tempPath, download.outputPath);
             await this.removeTempDir(download.id, download.tempPath);
 
             await this.prisma.download.update({
@@ -171,63 +254,94 @@ export class DownloadWorker {
                 data: {
                     status: DownloadStatus.COMPLETED,
                     outputPath: download.outputPath,
-                    totalBytes: result.totalBytes,
+                    totalBytes,
                     estimatedBytes: null,
-                    downloadedBytes: result.totalBytes,
-                    processedSeconds: durationSeconds ?? processedSeconds,
+                    downloadedBytes: totalBytes,
+                    processedSeconds: durationSeconds,
                     speed: null,
                     completedAt: new Date(),
                     error: null,
                 },
             });
 
-            isCompleted = true;
+            outcome = DownloadEvent.COMPLETED;
         } catch (error) {
-            const message =
-                error instanceof Error ? error.message : String(error);
+            outcome = await this.handleError(
+                error,
+                signal,
+                downloadId,
+                claimedDownloadId,
+                tempPath,
+            );
+        } finally {
+            this.controllers.delete(downloadId);
+        }
 
-            if (signal.aborted) {
-                this.logger.log(`Download with ID '${downloadId}' cancelled.`);
-            } else {
-                this.logger.error(
-                    `Download with ID '${downloadId}' failed: ${message}`,
-                    error instanceof Error ? error.stack : undefined,
-                );
-            }
+        // Nothing to schedule while shutting down.
+        if (!(signal.reason instanceof ShutdownAbortError)) {
+            this.eventEmitter.emit(outcome, { downloadId });
+        }
+    }
+
+    /**
+     * Clean up after an interrupted download, returning the event to emit.
+     */
+    private async handleError(
+        error: unknown,
+        signal: AbortSignal,
+        downloadId: string,
+        claimedDownloadId: string | undefined,
+        tempPath: string | undefined,
+    ): Promise<DownloadEvent> {
+        // Interrupted by a shutdown: keep the row and the files to resume later.
+        if (signal.reason instanceof ShutdownAbortError) {
+            this.logger.log(
+                `Download with ID '${downloadId}' interrupted, it will resume on the next start.`,
+            );
+            return DownloadEvent.CANCELLED;
+        }
+
+        // Cancelled: the row is deleted by whoever cancelled it.
+        if (signal.aborted) {
+            this.logger.log(`Download with ID '${downloadId}' cancelled.`);
 
             if (tempPath) {
                 await this.removeTempDir(downloadId, tempPath);
             }
 
-            // A cancelled download's row is deleted by whoever cancelled it.
-            if (claimedDownloadId && !signal.aborted) {
-                try {
-                    await this.prisma.download.update({
-                        where: { id: claimedDownloadId },
-                        data: {
-                            status: DownloadStatus.FAILED,
-                            completedAt: new Date(),
-                            error: message,
-                        },
-                    });
-                } catch (updateError) {
-                    this.logger.error(
-                        `Could not mark download '${downloadId}' as failed: ${String(updateError)}`,
-                    );
-                }
-            }
-        } finally {
-            this.controllers.delete(downloadId);
+            return DownloadEvent.CANCELLED;
         }
 
-        this.eventEmitter.emit(
-            isCompleted
-                ? DownloadEvent.COMPLETED
-                : signal.aborted
-                  ? DownloadEvent.CANCELLED
-                  : DownloadEvent.FAILED,
-            { downloadId },
+        const message = error instanceof Error ? error.message : String(error);
+
+        this.logger.error(
+            `Download with ID '${downloadId}' failed: ${message}`,
+            error instanceof Error ? error.stack : undefined,
         );
+
+        if (tempPath && this.deleteFilesOnFailure) {
+            await this.removeTempDir(downloadId, tempPath);
+        }
+
+        if (claimedDownloadId) {
+            try {
+                await this.prisma.download.update({
+                    where: { id: claimedDownloadId },
+                    data: {
+                        status: DownloadStatus.FAILED,
+                        speed: null,
+                        completedAt: new Date(),
+                        error: message,
+                    },
+                });
+            } catch (updateError) {
+                this.logger.error(
+                    `Could not mark download '${downloadId}' as failed: ${String(updateError)}`,
+                );
+            }
+        }
+
+        return DownloadEvent.FAILED;
     }
 
     /**
@@ -250,6 +364,10 @@ export class DownloadWorker {
         }
     }
 
+    /**
+     * Mark a queued download as `DOWNLOADING`. The progress is not reset:
+     * a resumed download starts from the segments already on disk.
+     */
     private async claim(downloadId: string) {
         const result = await this.prisma.download.updateMany({
             where: {
@@ -261,10 +379,6 @@ export class DownloadWorker {
                 startedAt: new Date(),
                 completedAt: null,
                 error: null,
-                downloadedBytes: 0n,
-                estimatedBytes: null,
-                durationSeconds: null,
-                processedSeconds: 0,
                 speed: null,
             },
         });
@@ -279,12 +393,12 @@ export class DownloadWorker {
     }
 
     private estimateTotalBytes(
-        durationSeconds: number | undefined,
+        durationSeconds: number,
         processedSeconds: number,
         downloadedBytes: bigint,
     ): bigint | undefined {
         if (
-            durationSeconds === undefined ||
+            durationSeconds <= 0 ||
             processedSeconds < 30 ||
             downloadedBytes <= 0n
         ) {
