@@ -114,6 +114,9 @@ export class StreamingCommunityReleaseDto {
  */
 export class StreamingCommunityPageJsonDto<TProps> {
     props: TProps;
+
+    /** Asset version of the Inertia app, sent back to get the next pages as JSON. */
+    version?: string;
 }
 
 export class StreamingCommunityDownloadRefDataDto {

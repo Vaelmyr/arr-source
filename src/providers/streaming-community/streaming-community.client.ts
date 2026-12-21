@@ -1,5 +1,5 @@
 import { HttpService } from '@nestjs/axios';
-import { Injectable } from '@nestjs/common';
+import { Injectable, Logger } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SiteThrottleService } from '../../throttle/site-throttle.service.js';
 import { firstValueFrom, map } from 'rxjs';
@@ -14,8 +14,16 @@ import {
 
 @Injectable()
 export class StreamingCommunityClient {
+    private readonly logger = new Logger(StreamingCommunityClient.name);
+
     /** Locale of the pages, from `STREAMING_COMMUNITY_LOCALE`. */
     private readonly locale: StreamingCommunityLocale;
+
+    /**
+     * Asset version of the site's Inertia app, read from the last page:
+     * with it the pages can be asked as JSON instead of HTML.
+     */
+    private inertiaVersion?: string;
 
     constructor(
         private readonly http: HttpService,
@@ -49,33 +57,16 @@ export class StreamingCommunityClient {
         return data;
     }
 
-    //TODO: Try to use `Content-Type: application/json` instead of parsing the HTML page
     public async getSeason(
         mediaId: string,
         seasonNumber: number,
         locale = this.locale,
     ): Promise<StreamingCommunitySeasonDto> {
-        const parsedPage = await firstValueFrom(
-            this.http
-                .get<string>(
-                    `/${locale}/titles/${mediaId}/season-${seasonNumber}`,
-                    {
-                        headers: {
-                            Accept: 'text/html',
-                        },
-                        responseType: 'text',
-                    },
-                )
-                .pipe(
-                    map((html) =>
-                        this.parsePage<{
-                            loadedSeason: StreamingCommunitySeasonDto;
-                        }>(html.data),
-                    ),
-                ),
-        );
+        const props = await this.getPage<{
+            loadedSeason: StreamingCommunitySeasonDto;
+        }>(`/${locale}/titles/${mediaId}/season-${seasonNumber}`);
 
-        return parsedPage.props.loadedSeason;
+        return props.loadedSeason;
     }
 
     /**
@@ -86,24 +77,11 @@ export class StreamingCommunityClient {
         mediaId: string,
         locale = this.locale,
     ): Promise<StreamingCommunityMediaDto> {
-        const parsedPage = await firstValueFrom(
-            this.http
-                .get<string>(`/${locale}/titles/${mediaId}`, {
-                    headers: {
-                        Accept: 'text/html',
-                    },
-                    responseType: 'text',
-                })
-                .pipe(
-                    map((html) =>
-                        this.parsePage<{
-                            title: StreamingCommunityMediaDto;
-                        }>(html.data),
-                    ),
-                ),
-        );
+        const props = await this.getPage<{
+            title: StreamingCommunityMediaDto;
+        }>(`/${locale}/titles/${mediaId}`);
 
-        return parsedPage.props.title;
+        return props.title;
     }
 
     /**
@@ -116,29 +94,12 @@ export class StreamingCommunityClient {
         sort: 'last_air_date' | 'created_at',
         locale = this.locale,
     ): Promise<StreamingCommunityMediaDto[]> {
-        const parsedPage = await firstValueFrom(
-            this.http
-                .get<string>(`/${locale}/archive`, {
-                    params: {
-                        type,
-                        sort,
-                    },
-                    headers: {
-                        Accept: 'text/html',
-                    },
-                    responseType: 'text',
-                })
-                .pipe(
-                    map((html) =>
-                        this.parsePage<{
-                            titles?: StreamingCommunityMediaDto[];
-                        }>(html.data),
-                    ),
-                ),
-        );
+        const props = await this.getPage<{
+            titles?: StreamingCommunityMediaDto[];
+        }>(`/${locale}/archive`, { type, sort });
 
-        // The archive encodes the names twice (`L&#039;angelo`).
-        return (parsedPage.props.titles ?? []).map((title) => ({
+        // The HTML page of the archive encodes the names twice (`L&#039;angelo`).
+        return (props.titles ?? []).map((title) => ({
             ...title,
             name: this.decodeHtmlEntities(title.name),
         }));
@@ -175,6 +136,60 @@ export class StreamingCommunityClient {
         );
 
         return iframeSrc;
+    }
+
+    /**
+     * Get the data (props) of a page of the site, an Inertia app.
+     * Once the asset version of the app is known, the page is asked as JSON
+     * (`X-Inertia`); otherwise, or if the site doesn't answer with JSON,
+     * the data is read from the HTML page, which also brings the version.
+     * The site answers 409 when the version changed (the site was updated):
+     * then the page is asked again as HTML.
+     */
+    private async getPage<TProps>(
+        url: string,
+        params?: Record<string, string | number>,
+    ): Promise<TProps> {
+        const version = this.inertiaVersion;
+
+        const response = await firstValueFrom(
+            this.http.get<string>(url, {
+                params,
+                headers: version
+                    ? {
+                          Accept: 'text/html, application/xhtml+xml',
+                          'X-Inertia': 'true',
+                          'X-Inertia-Version': version,
+                          'X-Requested-With': 'XMLHttpRequest',
+                      }
+                    : { Accept: 'text/html' },
+                responseType: 'text',
+                validateStatus: (status) =>
+                    (status >= 200 && status < 300) ||
+                    (version !== undefined && status === 409),
+            }),
+        );
+
+        if (response.status === 409) {
+            this.inertiaVersion = undefined;
+            return this.getPage(url, params);
+        }
+
+        const isJson = String(response.headers['content-type'] ?? '').includes(
+            'application/json',
+        );
+
+        this.logger.debug(
+            `Loaded the page ${url} as ${isJson ? 'JSON' : 'HTML'}`,
+        );
+
+        const page: StreamingCommunityPageJsonDto<TProps> = isJson
+            ? JSON.parse(response.data)
+            : this.parsePage<TProps>(response.data);
+
+        this.inertiaVersion = page.version || undefined;
+
+        return page.props;
     }
 
     private parsePage<TProps>(
