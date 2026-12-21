@@ -12,6 +12,8 @@ import {
 } from '../../search/search.types.js';
 import { HlsStreamDto } from '../../extractors/extractors.types.js';
 import { CacheService } from '../../cache/cache.service.js';
+import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.js';
+import { toLanguageCode } from './anime-unity.mapper.js';
 import { AnimeUnityClient } from './anime-unity.client.js';
 import {
     AnimeUnityAnimeDto,
@@ -60,6 +62,9 @@ export class AnimeUnityProvider extends BaseProvider {
         anime: true,
     };
 
+    /** Sent to VixCloud, which only serves its embeds to the embedding site. */
+    private readonly referer: string;
+
     /**
      * TV shows and episodes per TV show included in a browse (RSS) search.
      * The episodes per TV show also limit the searches without a season.
@@ -81,10 +86,13 @@ export class AnimeUnityProvider extends BaseProvider {
     constructor(
         @InjectMapper() private readonly mapper: Mapper,
         private readonly client: AnimeUnityClient,
+        private readonly vixcloudExtractor: VixcloudExtractor,
         private readonly cache: CacheService,
         config: ConfigService,
     ) {
         super();
+
+        this.referer = `${new URL(config.getOrThrow<string>('ANIMEUNITY_URL')).origin}/`;
 
         this.cacheTtl = {
             search: config.getOrThrow<number>('CACHE_SEARCH_TTL_SECONDS'),
@@ -612,15 +620,55 @@ export class AnimeUnityProvider extends BaseProvider {
         return validateSync(downloadRef, { whitelist: true }).length === 0;
     }
 
-    public resolveDownload(
+    /**
+     * Resolve a download reference to the HLS stream of its video
+     * in the chosen quality. Never cached: the stream URLs are signed
+     * and expire.
+     */
+    public async resolveDownload(
         downloadRefData: AnimeUnityDownloadRefDataDto,
+        signal?: AbortSignal,
     ): Promise<HlsStreamDto | undefined> {
-        //TODO: Resolve the VixCloud stream of the video.
-        this.logger.error(
-            `Downloads from AnimeUnity are not supported yet: DownloadRef=${JSON.stringify(downloadRefData)}`,
+        this.logger.debug(
+            `Resolving download for AnimeUnity with DownloadRef=${JSON.stringify(downloadRefData)}`,
         );
 
-        return Promise.resolve(undefined);
+        const embedUrl = await this.client.getEmbedUrl(
+            downloadRefData.animeId,
+            downloadRefData.animeSlug,
+            downloadRefData.videoId,
+            signal,
+        );
+
+        if (!this.vixcloudExtractor.canHandle(embedUrl)) {
+            throw new Error(
+                `Unsupported streaming server for AnimeId=${downloadRefData.animeId}, VideoId=${downloadRefData.videoId}: ${embedUrl}`,
+            );
+        }
+
+        const hlsStreams = await this.vixcloudExtractor.extract(embedUrl, {
+            referer: this.referer,
+            signal,
+        });
+
+        const matchingStream = hlsStreams.find(
+            (stream) => stream.quality === downloadRefData.quality,
+        );
+
+        if (!matchingStream) {
+            this.logger.error(
+                `No matching HLS stream found for AnimeUnity with DownloadRef=${JSON.stringify(downloadRefData)}, available qualities: ${hlsStreams.map((stream) => stream.quality).join(', ')}`,
+            );
+            return;
+        }
+
+        // The audio is inside the video, and its playlist doesn't declare it.
+        return {
+            ...matchingStream,
+            muxedAudioLanguage: matchingStream.audioTracks?.length
+                ? undefined
+                : toLanguageCode(downloadRefData.language),
+        };
     }
 
     /**

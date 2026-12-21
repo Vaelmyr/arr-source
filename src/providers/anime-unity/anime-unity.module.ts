@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { AnimeUnityClient } from './anime-unity.client.js';
 import { AnimeUnityMapper } from './anime-unity.mapper.js';
 import { AnimeUnityProvider } from './anime-unity.provider.js';
+import { VixcloudModule } from '../../extractors/vixcloud/vixcloud.module.js';
 
 @Module({
     imports: [
@@ -14,6 +15,7 @@ import { AnimeUnityProvider } from './anime-unity.provider.js';
                 timeout: 30_000,
             }),
         }),
+        VixcloudModule,
     ],
     providers: [AnimeUnityClient, AnimeUnityProvider, AnimeUnityMapper],
     exports: [AnimeUnityProvider],

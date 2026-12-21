@@ -55,6 +55,33 @@ export class AnimeUnityClient extends InertiaClient {
     }
 
     /**
+     * Get the URL of the video server (VixCloud embed, signed) of a video of
+     * an episode, from its page: only that prop is asked to the site.
+     */
+    public async getEmbedUrl(
+        animeId: number,
+        animeSlug: string,
+        videoId: number,
+        signal?: AbortSignal,
+    ): Promise<string> {
+        const props = await this.getPage<{ embedUrl?: string | null }>(
+            `/anime/${animeId}-${animeSlug}/${videoId}`,
+            {
+                partial: { component: 'Anime', props: ['embedUrl'] },
+                signal,
+            },
+        );
+
+        if (!props.embedUrl) {
+            throw new Error(
+                `No video server found on AnimeUnity for AnimeId=${animeId}, VideoId=${videoId}`,
+            );
+        }
+
+        return props.embedUrl;
+    }
+
+    /**
      * Get the videos of the latest episodes, newest first.
      */
     public async getLatestEpisodes(): Promise<AnimeUnityLatestVideoDto[]> {
