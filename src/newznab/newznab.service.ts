@@ -50,8 +50,11 @@ export class NewznabService {
                         : 'q,season,ep',
                 },
                 movieSearch: {
-                    available: 'no',
-                    supportedParams: 'q',
+                    available: 'yes',
+                    // IDs are resolved with TMDB: without it, Radarr searches by title only.
+                    supportedParams: this.tmdb.isEnabled
+                        ? 'q,imdbid,tmdbid'
+                        : 'q',
                 },
             },
             categories: [

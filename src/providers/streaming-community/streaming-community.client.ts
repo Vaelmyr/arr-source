@@ -107,18 +107,21 @@ export class StreamingCommunityClient {
     }
 
     /**
-     * Get the TV shows of the archive, sorted by their last air date (newest first):
-     * the ones on top are those with new episodes.
+     * Get the titles of a type from the archive, newest first:
+     * by `last_air_date` the TV shows with new episodes are on top,
+     * by `created_at` the titles added last.
      */
-    public async getRecentlyAiredTvShows(
+    public async getArchive(
+        type: StreamingCommunityMediaDto['type'],
+        sort: 'last_air_date' | 'created_at',
         locale = this.locale,
     ): Promise<StreamingCommunityMediaDto[]> {
         const parsedPage = await firstValueFrom(
             this.http
                 .get<string>(`/${locale}/archive`, {
                     params: {
-                        type: 'tv',
-                        sort: 'last_air_date',
+                        type,
+                        sort,
                     },
                     headers: {
                         Accept: 'text/html',
@@ -134,27 +137,40 @@ export class StreamingCommunityClient {
                 ),
         );
 
-        return parsedPage.props.titles ?? [];
+        // The archive encodes the names twice (`L&#039;angelo`).
+        return (parsedPage.props.titles ?? []).map((title) => ({
+            ...title,
+            name: this.decodeHtmlEntities(title.name),
+        }));
     }
 
-    public async getEpisodeVideoServer(
+    /**
+     * Get the URL of the video server of a movie or, with `episodeId`,
+     * of an episode of a TV show.
+     */
+    public async getVideoServer(
         titleId: string,
-        episodeId: number | string,
+        episodeId?: number,
         signal?: AbortSignal,
         locale = this.locale,
     ): Promise<string> {
         const iframeSrc = await firstValueFrom(
             this.http
-                .get(
-                    `/${locale}/iframe/${titleId}?episode_id=${episodeId}&language=${locale}&next_episode=1`,
-                    {
-                        headers: {
-                            Accept: 'text/html',
-                        },
-                        responseType: 'text',
-                        signal,
+                .get(`/${locale}/iframe/${titleId}`, {
+                    params:
+                        episodeId === undefined
+                            ? { language: locale }
+                            : {
+                                  episode_id: episodeId,
+                                  language: locale,
+                                  next_episode: 1,
+                              },
+                    headers: {
+                        Accept: 'text/html',
                     },
-                )
+                    responseType: 'text',
+                    signal,
+                })
                 .pipe(map((html) => this.parseIframe(html.data))),
         );
 
@@ -175,6 +191,10 @@ export class StreamingCommunityClient {
         }
 
         return JSON.parse(dataPage);
+    }
+
+    private decodeHtmlEntities(value: string): string {
+        return cheerio.load(value, null, false).root().text();
     }
 
     private parseIframe(html: string): string {

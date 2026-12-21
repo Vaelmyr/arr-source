@@ -59,10 +59,18 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                     (d) => d.imdbId,
                     mapFrom((s) => s.imdb_id ?? undefined),
                 ),
+                // For TV shows the last air date isn't the year of the show.
+                forMember(
+                    (d) => d.year,
+                    mapFrom((s) =>
+                        s.type === 'movie'
+                            ? this.getYear(s.release_date ?? s.last_air_date)
+                            : undefined,
+                    ),
+                ),
             );
 
             // StreamingCommunityReleaseDto -> ProviderReleaseDto
-            //TODO: Handle `downloadRef` mapping for other types of releases (e.g. movies)
             createMap(
                 mapper,
                 StreamingCommunityReleaseDto,
@@ -76,12 +84,28 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                     mapFrom((s) => `${s.id}:${s.quality}`),
                 ),
                 forMember(
+                    (d) => d.mediaType,
+                    mapFrom((s) => (s.type === 'movie' ? 'movie' : 'tv')),
+                ),
+                forMember(
                     (d) => d.title,
                     mapFrom((s) => s.mediaTitle),
                 ),
                 forMember(
                     (d) => d.episodeTitle,
                     mapFrom((s) => s.episodeTitle),
+                ),
+                forMember(
+                    (d) => d.year,
+                    mapFrom((s) => s.year),
+                ),
+                forMember(
+                    (d) => d.tmdbId,
+                    mapFrom((s) => s.tmdbId),
+                ),
+                forMember(
+                    (d) => d.imdbId,
+                    mapFrom((s) => s.imdbId),
                 ),
                 forMember(
                     (d) => d.seasonNumber,
@@ -124,7 +148,7 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                         itemId: `${s.id}:${s.quality}`,
 
                         data: {
-                            type: 'episode',
+                            type: s.type,
                             titleId: s.titleId,
                             episodeId: s.episodeId,
                             quality: s.quality,
@@ -133,6 +157,15 @@ export class StreamingCommunityMapper extends AutomapperProfile {
                 ),
             );
         };
+    }
+
+    /**
+     * Year of a date of the site (`2010-07-15`), if valid.
+     */
+    private getYear(date: string | null | undefined): number | undefined {
+        const year = Number(date?.slice(0, 4));
+
+        return Number.isInteger(year) && year > 0 ? year : undefined;
     }
 
     /**

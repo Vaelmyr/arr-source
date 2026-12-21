@@ -209,7 +209,7 @@ export class EnvConfigDto {
     @Min(0)
     CACHE_LATEST_TTL_SECONDS: number = 600;
 
-    /** Streams of an episode (qualities, audio and subtitle tracks). */
+    /** Streams of an episode or movie (qualities, audio and subtitle tracks). */
     @Type(() => Number)
     @IsInt()
     @Min(0)
@@ -270,6 +270,15 @@ export class EnvConfigDto {
     @IsInt()
     @Min(1)
     BROWSE_EPISODES_PER_SERIES: number = 2;
+
+    /**
+     * Number of movies added last included in a browse search
+     * (the RSS feed requested by Radarr without a query).
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    BROWSE_MOVIES_LIMIT: number = 10;
 
     /**
      * TMDB API key (v3) or API Read Access Token (v4). When set, searches by

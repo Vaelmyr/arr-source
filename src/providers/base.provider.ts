@@ -57,12 +57,13 @@ export abstract class BaseProvider {
      * check the media type of the search instead.
      *
      * @param categoryString A comma-separated string of category IDs.
-     * @param mediaType The media type of the search, used when no category is given.
+     * @param mediaType The media type of the search, used when no category is given:
+     * without it, every media type is searched.
      * @returns `true` if the provider supports at least one of the categories, `false` otherwise.
      */
     public supports(
         categoryString: string | undefined,
-        mediaType: SearchMediaType,
+        mediaType: SearchMediaType | undefined,
     ): boolean {
         const categories = (categoryString ?? '')
             .split(',')
@@ -71,9 +72,20 @@ export abstract class BaseProvider {
             .filter((category) => Number.isInteger(category));
 
         if (categories.length === 0) {
-            return mediaType === SearchMediaType.MOVIE
-                ? this.capabilities.movies
-                : this.capabilities.tvShows || this.capabilities.anime;
+            switch (mediaType) {
+                case SearchMediaType.MOVIE:
+                    return this.capabilities.movies;
+
+                case SearchMediaType.TV:
+                    return this.capabilities.tvShows || this.capabilities.anime;
+
+                default:
+                    return (
+                        this.capabilities.movies ||
+                        this.capabilities.tvShows ||
+                        this.capabilities.anime
+                    );
+            }
         }
 
         return categories.some((category) => {
@@ -117,7 +129,29 @@ export abstract class BaseProvider {
             }
         }
 
-        return this.matchesByTitle(media, request);
+        return (
+            this.matchesByTitle(media, request) &&
+            this.matchesByYear(media, request)
+        );
+    }
+
+    /**
+     * Check if the release year of the media is the requested one, give or
+     * take a year: release dates change by country. A missing year matches.
+     *
+     * @param media The media to check.
+     * @param request The search request to match against.
+     * @returns `true` if the years match or either is missing, `false` otherwise.
+     */
+    protected matchesByYear(
+        media: ProviderMediaDto,
+        request: SearchRequestDto,
+    ): boolean {
+        if (media.year === undefined || request.year === undefined) {
+            return true;
+        }
+
+        return Math.abs(media.year - request.year) <= 1;
     }
 
     /**
@@ -145,8 +179,9 @@ export abstract class BaseProvider {
 
     /**
      * Check if the given media matches the search request based on title and aliases.
-     * The media titles are compared with the query and with the titles resolved
-     * from the request IDs (see `SearchRequestDto.titles`).
+     * The media titles are compared with the query, with the query and the
+     * year split from it (a title can end with a year, e.g. `Doctor Who 2005`)
+     * and with the titles resolved from the request IDs (see `SearchRequestDto.titles`).
      *
      * @param media The media to check.
      * @param request The search request to match against.
@@ -156,7 +191,13 @@ export abstract class BaseProvider {
         media: ProviderMediaDto,
         request: SearchRequestDto,
     ): boolean {
-        const queries = [request.query, ...(request.titles ?? [])]
+        const queries = [
+            request.query,
+            request.query && request.year !== undefined
+                ? `${request.query} ${request.year}`
+                : undefined,
+            ...(request.titles ?? []),
+        ]
             .map((query) => query?.trim())
             .filter((query): query is string => Boolean(query));
 

@@ -1,7 +1,7 @@
 import { HlsStreamAudioTrackDto } from '../../extractors/extractors.types.js';
 import { ProviderBaseDownloadRefDto } from '../providers.types.js';
 import {
-    Equals,
+    IsIn,
     IsInt,
     IsNotEmpty,
     IsString,
@@ -28,8 +28,17 @@ export class StreamingCommunityMediaDto {
     imdb_id?: string | null;
     original_name?: string | null;
 
+    /** Only in the title page. */
+    release_date?: string | null;
+    /** Only in the title page, in minutes. */
+    runtime?: number | null;
+    uploaded_at?: string | null;
+    created_at?: string | null;
+    updated_at?: string | null;
+
     /** Only in the title, archive and browse pages. */
     seasons_count?: number;
+    /** The release date for movies; also in the search results. */
     last_air_date?: string;
 }
 
@@ -74,10 +83,16 @@ export class StreamingCommunityReleaseDto {
 
     id: string;
     titleId: string;
-    episodeId: number;
+    /** Only for episodes. */
+    episodeId?: number;
 
     mediaTitle: string;
     episodeTitle?: string;
+
+    /** Only for movies. */
+    year?: number;
+    tmdbId?: number;
+    imdbId?: string;
 
     seasonNumber?: number;
     episodeNumber?: string | number;
@@ -102,17 +117,22 @@ export class StreamingCommunityPageJsonDto<TProps> {
 }
 
 export class StreamingCommunityDownloadRefDataDto {
-    @Equals('episode')
-    type: 'episode';
+    @IsIn(['episode', 'movie'])
+    type: 'episode' | 'movie';
 
     @IsString()
     @IsNotEmpty()
     titleId: string;
 
+    /** Only for episodes. */
+    @ValidateIf(
+        (object: StreamingCommunityDownloadRefDataDto) =>
+            object.type === 'episode',
+    )
     @IsInt()
     @Min(1)
     @Max(Number.MAX_SAFE_INTEGER)
-    episodeId: number;
+    episodeId?: number;
 
     @ValidateIf((object, value) => value !== undefined)
     @IsString()

@@ -1,4 +1,5 @@
 import { Inject, Injectable, Logger } from '@nestjs/common';
+import { inRange } from 'es-toolkit/math';
 import type { Mapper } from '@automapper/core';
 import { InjectMapper } from '@automapper/nestjs';
 import {
@@ -14,6 +15,9 @@ import {
     ProviderReleaseDto,
     SEARCH_PROVIDERS,
 } from '../providers/providers.types.js';
+
+/** Year of the first movies: earlier numbers in a query are not a year. */
+const FIRST_MOVIE_YEAR = 1888;
 
 @Injectable()
 export class SearchService {
@@ -106,7 +110,13 @@ export class SearchService {
             request.imdbId !== undefined ||
             request.tvdbId !== undefined;
 
-        if (request.isBrowse || !hasIds || !this.tmdb.isEnabled) {
+        // A search of every type can't tell a movie ID from a TV show one.
+        if (
+            request.isBrowse ||
+            !hasIds ||
+            !this.tmdb.isEnabled ||
+            request.type === undefined
+        ) {
             return request;
         }
 
@@ -136,10 +146,12 @@ export class SearchService {
     }
 
     private toSearchRequest(query: NewznabSearchQueryDto): SearchRequestDto {
-        return {
-            type: this.getMediaType(query),
+        const type = this.getMediaType(query);
 
-            query: query.q ?? query.title,
+        return {
+            type,
+
+            ...this.splitYear(type, query.q ?? query.title),
 
             seasonNumber: this.parseNumber(query.season),
             episodeNumber: this.parseNumber(query.ep),
@@ -157,19 +169,80 @@ export class SearchService {
         };
     }
 
-    private getMediaType(query: NewznabSearchQueryDto): SearchMediaType {
-        if (
-            query.t === NewznabApiType.SEARCH ||
-            query.t === NewznabApiType.TV_SEARCH
-        ) {
-            return SearchMediaType.TV;
+    /**
+     * Get the media type of a search. A generic search (`t=search`) is for
+     * every type, unless its categories are all of movies or all of TV
+     * (e.g. HolyArrs searches movies by title with `t=search&cat=2000`).
+     */
+    private getMediaType(
+        query: NewznabSearchQueryDto,
+    ): SearchMediaType | undefined {
+        switch (query.t) {
+            case NewznabApiType.MOVIE:
+                return SearchMediaType.MOVIE;
+
+            case NewznabApiType.TV_SEARCH:
+                return SearchMediaType.TV;
+
+            case NewznabApiType.SEARCH:
+                return this.getCategoriesMediaType(query.cat);
         }
 
-        if (query.t === NewznabApiType.MOVIE) {
+        throw new Error(`Unsupported Newznab search type: ${String(query.t)}`);
+    }
+
+    /**
+     * Get the media type of the given comma-separated categories: movies
+     * when they are all movie categories (2000-2999), TV when they are all
+     * TV categories (5000-5999), otherwise (or without categories) none.
+     */
+    private getCategoriesMediaType(
+        categoryString: string | undefined,
+    ): SearchMediaType | undefined {
+        const categories = (categoryString ?? '')
+            .split(',')
+            .filter((category) => category.trim() !== '')
+            .map(Number);
+
+        if (categories.length === 0) {
+            return undefined;
+        }
+
+        if (categories.every((category) => inRange(category, 2000, 3000))) {
             return SearchMediaType.MOVIE;
         }
 
-        throw new Error(`Unsupported Newznab search type: ${query.t}`);
+        if (categories.every((category) => inRange(category, 5000, 6000))) {
+            return SearchMediaType.TV;
+        }
+
+        return undefined;
+    }
+
+    /**
+     * Split the release year from the end of a query that can be for a
+     * movie, as clients search movies by title as `Title Year`
+     * (e.g. `Inception 2010`). Numbers that can't be a release year are part
+     * of the title (e.g. `Blade Runner 2049`), as is a title made only of a
+     * year (`1917`).
+     */
+    private splitYear(
+        type: SearchMediaType | undefined,
+        query: string | undefined,
+    ): Pick<SearchRequestDto, 'query' | 'year'> {
+        const match = /^(.*\S)\s+\(?(\d{4})\)?$/.exec(query?.trim() ?? '');
+
+        if (type === SearchMediaType.TV || !match) {
+            return { query };
+        }
+
+        const year = Number(match[2]);
+
+        if (year < FIRST_MOVIE_YEAR || year > new Date().getFullYear() + 1) {
+            return { query };
+        }
+
+        return { query: match[1], year };
     }
 
     private parseNumber(value: string | undefined): number | undefined {

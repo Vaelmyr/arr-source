@@ -25,10 +25,11 @@ import { buildEpisodeTag } from '../providers.utils.js';
 import { CacheService } from '../../cache/cache.service.js';
 
 /**
- * Search results to check by ID (one title page each) in a search by ID.
- * The searched titles come from TMDB, so the right one is usually on top.
+ * Search results whose title page (IDs and original name) is loaded to
+ * match them, one request each: by ID, or by name when no result matches.
+ * The right one is usually on top.
  */
-const MAX_ID_MATCH_CANDIDATES = 5;
+const MAX_TITLE_PAGE_CANDIDATES = 5;
 
 @Injectable()
 export class StreamingCommunityProvider extends BaseProvider {
@@ -38,7 +39,7 @@ export class StreamingCommunityProvider extends BaseProvider {
     readonly name = 'Streaming Community';
 
     readonly capabilities = {
-        movies: false,
+        movies: true,
         tvShows: true,
         anime: false,
     };
@@ -55,6 +56,9 @@ export class StreamingCommunityProvider extends BaseProvider {
      */
     private readonly browseSeriesLimit: number;
     private readonly browseEpisodesPerSeries: number;
+
+    /** Movies added last included in a browse (RSS) search. */
+    private readonly browseMoviesLimit: number;
 
     /** Locale of the pages: part of the cache keys, as it changes the titles. */
     private readonly locale: string;
@@ -98,17 +102,20 @@ export class StreamingCommunityProvider extends BaseProvider {
         this.browseEpisodesPerSeries = config.getOrThrow<number>(
             'BROWSE_EPISODES_PER_SERIES',
         );
+        this.browseMoviesLimit = config.getOrThrow<number>(
+            'BROWSE_MOVIES_LIMIT',
+        );
     }
 
     public async search(
         request: SearchRequestDto,
     ): Promise<Array<ProviderReleaseDto<StreamingCommunityDownloadRefDto>>> {
         this.logger.debug(
-            `Searching on StreamingCommunity for Query=${request.query}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}, Browse=${request.isBrowse === true}`,
+            `Searching on StreamingCommunity for Type=${request.type}, Query=${request.query}, Year=${request.year}, Season=${request.seasonNumber}, Episode=${request.episodeNumber}, Browse=${request.isBrowse === true}`,
         );
 
         const releases = request.isBrowse
-            ? await this.browse()
+            ? await this.browse(request.type)
             : await this.searchByQuery(request);
 
         const output: Array<
@@ -177,16 +184,25 @@ export class StreamingCommunityProvider extends BaseProvider {
             ProviderMediaDto,
         );
 
-        // Search results have no IDs: to match by ID, load the title page of
-        // the first candidates of the requested type.
-        if (this.hasIds(request)) {
-            const type =
-                request.type === SearchMediaType.MOVIE ? 'movie' : 'tv';
+        // Search results have no IDs and only the localized name, while
+        // Sonarr/Radarr search by the original one: to match by ID, or by
+        // name when no result matches, load the title page of the first
+        // candidates of the requested type (of any type in a generic search).
+        const type =
+            request.type === undefined
+                ? undefined
+                : request.type === SearchMediaType.MOVIE
+                  ? 'movie'
+                  : 'tv';
 
+        if (
+            this.hasIds(request) ||
+            !media.some((item) => this.matches(item, request))
+        ) {
             media = await this.withTitleDetails(
                 media
-                    .filter((item) => item.type === type)
-                    .slice(0, MAX_ID_MATCH_CANDIDATES),
+                    .filter((item) => type === undefined || item.type === type)
+                    .slice(0, MAX_TITLE_PAGE_CANDIDATES),
             );
         }
 
@@ -247,15 +263,71 @@ export class StreamingCommunityProvider extends BaseProvider {
     }
 
     /**
-     * Get the latest releases, for the RSS feed (a search without query):
-     * the last episodes of the TV shows that aired most recently.
+     * Get the latest releases of a media type, or of every type,
+     * for the RSS feed (a search without query).
      */
-    private async browse(): Promise<StreamingCommunityReleaseDto[]> {
+    private async browse(
+        type: SearchMediaType | undefined,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        switch (type) {
+            case SearchMediaType.MOVIE:
+                return this.browseMovies();
+
+            case SearchMediaType.TV:
+                return this.browseTvShows();
+
+            default:
+                return (
+                    await Promise.all([
+                        this.browseTvShows(),
+                        this.browseMovies(),
+                    ])
+                ).flat();
+        }
+    }
+
+    /**
+     * Get the releases of the movies added last.
+     */
+    private async browseMovies(): Promise<StreamingCommunityReleaseDto[]> {
+        const movies = (
+            await this.cache.get(
+                this.cacheKey('latest', 'movie'),
+                this.cacheTtl.latest,
+                () => this.client.getArchive('movie', 'created_at'),
+            )
+        )
+            .filter((movie) => movie.type === 'movie')
+            .slice(0, this.browseMoviesLimit);
+
+        this.logger.debug(
+            `Browsing the ${movies.length} movies added last: ${movies.map((movie) => movie.name).join(', ')}`,
+        );
+
+        return (
+            await Promise.all(
+                movies.map((movie) =>
+                    this.searchMovie(
+                        this.mapper.map(
+                            movie,
+                            StreamingCommunityMediaDto,
+                            ProviderMediaDto,
+                        ),
+                    ),
+                ),
+            )
+        ).flat();
+    }
+
+    /**
+     * Get the last episodes of the TV shows that aired most recently.
+     */
+    private async browseTvShows(): Promise<StreamingCommunityReleaseDto[]> {
         const tvShows = (
             await this.cache.get(
-                this.cacheKey('latest'),
+                this.cacheKey('latest', 'tv'),
                 this.cacheTtl.latest,
-                () => this.client.getRecentlyAiredTvShows(),
+                () => this.client.getArchive('tv', 'last_air_date'),
             )
         )
             .filter(
@@ -287,20 +359,16 @@ export class StreamingCommunityProvider extends BaseProvider {
     }
 
     /**
-     * Get the releases of a matching media: the requested episode,
-     * all the episodes of the requested season or, without a season,
-     * the latest episodes.
+     * Get the releases of a matching media: the movie or, for a TV show,
+     * the requested episode, all the episodes of the requested season or,
+     * without a season, the latest episodes.
      */
     private async searchMedia(
         item: ProviderMediaDto,
         request: SearchRequestDto,
     ): Promise<StreamingCommunityReleaseDto[]> {
         if (item.type === 'movie') {
-            //TODO: Fetch movie details and map them to ProviderRelease[]
-            this.logger.warn(
-                `Movie support is not yet implemented for StreamingCommunityProvider. Skipping movie: ${item.canonicalTitle}`,
-            );
-            return [];
+            return this.searchMovie(item);
         }
 
         if (item.type !== 'tv') {
@@ -427,7 +495,7 @@ export class StreamingCommunityProvider extends BaseProvider {
             const hlsStreams = await this.cache.get(
                 this.cacheKey('episode', item.id, episode.id),
                 this.cacheTtl.episode,
-                () => this.extractEpisodeStreams(item.id, episode.id),
+                () => this.extractStreams(item.id, episode.id),
             );
 
             const publishedAt = new Date(
@@ -478,8 +546,74 @@ export class StreamingCommunityProvider extends BaseProvider {
     }
 
     /**
+     * Get the releases of a movie, one per available quality.
+     * Errors are logged, so that one movie doesn't fail the whole search.
+     */
+    private async searchMovie(
+        item: ProviderMediaDto,
+    ): Promise<StreamingCommunityReleaseDto[]> {
+        try {
+            // The search results have no IDs and runtime: they are in the title page.
+            const title = await this.getTitle(item.id);
+
+            // Only the qualities and tracks matter here: the URLs of the
+            // streams expire, but downloads resolve fresh ones.
+            const hlsStreams = await this.cache.get(
+                this.cacheKey('movie', item.id),
+                this.cacheTtl.episode,
+                () => this.extractStreams(item.id),
+            );
+
+            const media = this.mapper.map(
+                title,
+                StreamingCommunityMediaDto,
+                ProviderMediaDto,
+            );
+
+            const publishedAt = new Date(
+                title.uploaded_at ??
+                    title.updated_at ??
+                    title.created_at ??
+                    Date.now(),
+            );
+
+            return hlsStreams.map((stream): StreamingCommunityReleaseDto => ({
+                type: 'movie',
+
+                id: item.id,
+                titleId: item.id,
+
+                mediaTitle: media.canonicalTitle,
+                year: media.year,
+                tmdbId: media.tmdbId,
+                imdbId: media.imdbId,
+
+                quality: stream.quality,
+                size: this.estimateSize(
+                    title.runtime ?? undefined,
+                    stream.bandwidth,
+                ),
+
+                publishedAt: Number.isFinite(publishedAt.getTime())
+                    ? publishedAt
+                    : new Date(),
+
+                streamUrl: stream.url,
+                audioTracks: stream.audioTracks,
+                subtitleTracks: stream.subtitleTracks,
+                muxedAudioLanguage: stream.muxedAudioLanguage,
+            }));
+        } catch (error) {
+            this.logger.warn(
+                `Could not fetch the movie ${item.canonicalTitle}: ${String(error)}`,
+            );
+            return [];
+        }
+    }
+
+    /**
      * Estimate the size of a release, in bytes, from the duration of the
-     * episode (in minutes) and the bandwidth of the stream (in bits per
+     * episode or movie (in minutes) and the bandwidth of the stream (in bits per
      * second), which includes its audio. The size is unknown before
      * downloading, but clients filter the releases by size.
      */
@@ -526,9 +660,11 @@ export class StreamingCommunityProvider extends BaseProvider {
         );
 
         // Never cached: the stream URLs are signed and expire.
-        const hlsStreams = await this.extractEpisodeStreams(
+        const hlsStreams = await this.extractStreams(
             downloadRefData.titleId,
-            downloadRefData.episodeId,
+            downloadRefData.type === 'episode'
+                ? downloadRefData.episodeId
+                : undefined,
             signal,
         );
 
@@ -552,17 +688,17 @@ export class StreamingCommunityProvider extends BaseProvider {
     }
 
     /**
-     * Get the HLS streams of an episode (one per quality) from its video
-     * server, with the audio language of the streams without audio tracks.
+     * Get the HLS streams of a movie or, with `episodeId`, of an episode
+     * (one per quality) from its video server, with the audio language of the streams without audio tracks.
      *
      * @throws An error if the video server isn't supported.
      */
-    private async extractEpisodeStreams(
+    private async extractStreams(
         titleId: StreamingCommunityDownloadRefDataDto['titleId'],
-        episodeId: StreamingCommunityDownloadRefDataDto['episodeId'],
+        episodeId?: StreamingCommunityDownloadRefDataDto['episodeId'],
         signal?: AbortSignal,
     ): Promise<HlsStreamDto[]> {
-        const streamingServer = await this.client.getEpisodeVideoServer(
+        const streamingServer = await this.client.getVideoServer(
             titleId,
             episodeId,
             signal,

@@ -91,7 +91,7 @@ export class ProvidersMapper extends AutomapperProfile {
     /**
      * Build a scene-style release title that Sonarr/Radarr can parse,
      * e.g. `Title.S01E02.ITA.ENG.1080p.WEB-DL`, `Title.S01.WEB-DL` (season pack)
-     * or `Title.1080p.WEB-DL` (no season, e.g. movies).
+     * or `Title.2010.ITA.1080p.WEB-DL` (movie: Radarr needs the year).
      * Missing parts are omitted instead of being rendered as `undefined`.
      *
      * The audio languages go after the episode tag: Sonarr ignores everything
@@ -100,6 +100,7 @@ export class ProvidersMapper extends AutomapperProfile {
     private buildSonarrReleaseTitle(release: ProviderReleaseDto): string {
         const parts = [
             this.normalizeReleaseTitle(release.title),
+            release.year,
             buildEpisodeTag(release.seasonNumber, release.episodeNumber),
             ...buildLanguageTags(release.audioLanguages),
             release.quality,
@@ -116,22 +117,26 @@ export class ProvidersMapper extends AutomapperProfile {
             .replace(/^\.+|\.+$/g, '');
     }
 
-    //TODO: Properly implement the method to support other types of releases if possible (e.g. movies)
+    /**
+     * Newznab categories of a release: the parent (`Movies`, or `TV` with
+     * `TV/WEB-DL`) and the one of its quality (`SD`, `HD`, `UHD`).
+     */
     private getCategories(release: ProviderReleaseDto): number[] {
-        const categories = [5010];
+        const isMovie = release.mediaType === 'movie';
+        const categories = isMovie ? [2000] : [5010];
 
         switch (release.quality) {
             case '480p':
-                categories.push(5030);
+                categories.push(isMovie ? 2030 : 5030);
                 break;
 
             case '720p':
             case '1080p':
-                categories.push(5040);
+                categories.push(isMovie ? 2040 : 5040);
                 break;
 
             case '2160p':
-                categories.push(5045);
+                categories.push(isMovie ? 2045 : 5045);
                 break;
         }
 
@@ -170,6 +175,13 @@ export class ProvidersMapper extends AutomapperProfile {
             attributes.push({
                 name: 'tvdbid',
                 value: release.tvdbId,
+            });
+        }
+
+        if (release.tmdbId !== undefined) {
+            attributes.push({
+                name: 'tmdbid',
+                value: release.tmdbId,
             });
         }
 

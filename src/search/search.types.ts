@@ -10,7 +10,11 @@ export class SearchDbIdentityDto {
 }
 
 export class SearchRequestDto extends SearchDbIdentityDto {
-    type: SearchMediaType;
+    /**
+     * The media type searched: missing in a generic search (`t=search`)
+     * whose categories don't narrow it down, which searches every type.
+     */
+    type?: SearchMediaType;
 
     query?: string;
 
@@ -19,6 +23,12 @@ export class SearchRequestDto extends SearchDbIdentityDto {
      * resolved from its IDs: providers search them when there's no query.
      */
     titles?: string[];
+
+    /**
+     * Release year of a movie, from the end of the query: clients search
+     * movies by title as `Title Year`.
+     */
+    year?: number;
 
     seasonNumber?: number;
     episodeNumber?: number;
