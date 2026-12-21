@@ -41,7 +41,8 @@ export class StreamingCommunityProvider extends BaseProvider {
     readonly capabilities = {
         movies: true,
         tvShows: true,
-        anime: false,
+        // On the site anime are TV shows (and movies) like the others.
+        anime: true,
     };
 
     /** Sent to VixCloud, which only serves its embeds to the embedding site. */
@@ -713,6 +714,7 @@ export class StreamingCommunityProvider extends BaseProvider {
         const hlsStreams = (
             await this.vixcloudExtractor.extract(streamingServer, {
                 referer: this.referer,
+                language: this.locale,
                 signal,
             })
         ).map((stream) => this.withMuxedAudioLanguage(stream));

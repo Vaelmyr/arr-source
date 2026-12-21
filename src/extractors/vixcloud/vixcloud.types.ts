@@ -27,5 +27,7 @@ export class VixcloudWindowPropertiesDto {
 export class VixcloudExtractOptionsDto {
     /** URL of the page embedding the player, required by VixCloud. */
     referer?: string;
+    /** Language of the player (e.g. `it`, `en`), sent with the playlist request. */
+    language?: string;
     signal?: AbortSignal;
 }

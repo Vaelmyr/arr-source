@@ -48,7 +48,7 @@ export class VixcloudExtractor {
      */
     public async extract(
         url: string,
-        { referer, signal }: VixcloudExtractOptionsDto = {},
+        { referer, language, signal }: VixcloudExtractOptionsDto = {},
     ): Promise<Array<HlsStreamDto>> {
         this.logger.debug(`Extracting streams from: ${url}`);
 
@@ -101,8 +101,9 @@ export class VixcloudExtractor {
             playlistUrl.searchParams.set('h', '1');
         }
 
-        //TODO: Add support for other languages, maybe make it configurable
-        playlistUrl.searchParams.set('language', 'it');
+        if (language) {
+            playlistUrl.searchParams.set('language', language);
+        }
 
         return await firstValueFrom(
             this.http
