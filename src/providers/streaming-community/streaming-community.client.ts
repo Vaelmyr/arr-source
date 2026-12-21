@@ -1,5 +1,5 @@
 import { HttpService } from '@nestjs/axios';
-import { Injectable, Logger } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { SiteThrottleService } from '../../throttle/site-throttle.service.js';
 import { firstValueFrom, map } from 'rxjs';
@@ -7,29 +7,23 @@ import * as cheerio from 'cheerio';
 import {
     StreamingCommunityLocale,
     StreamingCommunitySearchResponseDto,
-    StreamingCommunityPageJsonDto,
     StreamingCommunitySeasonDto,
     StreamingCommunityMediaDto,
 } from './streaming-community.types.js';
+import { InertiaClient } from '../inertia.client.js';
 
 @Injectable()
-export class StreamingCommunityClient {
-    private readonly logger = new Logger(StreamingCommunityClient.name);
-
+export class StreamingCommunityClient extends InertiaClient {
     /** Locale of the pages, from `STREAMING_COMMUNITY_LOCALE`. */
     private readonly locale: StreamingCommunityLocale;
 
-    /**
-     * Asset version of the site's Inertia app, read from the last page:
-     * with it the pages can be asked as JSON instead of HTML.
-     */
-    private inertiaVersion?: string;
-
     constructor(
-        private readonly http: HttpService,
+        http: HttpService,
         config: ConfigService,
         throttle: SiteThrottleService,
     ) {
+        super(http);
+
         throttle.attach(this.http.axiosRef);
 
         this.locale = config.getOrThrow<StreamingCommunityLocale>(
@@ -96,7 +90,7 @@ export class StreamingCommunityClient {
     ): Promise<StreamingCommunityMediaDto[]> {
         const props = await this.getPage<{
             titles?: StreamingCommunityMediaDto[];
-        }>(`/${locale}/archive`, { type, sort });
+        }>(`/${locale}/archive`, { params: { type, sort } });
 
         // The HTML page of the archive encodes the names twice (`L&#039;angelo`).
         return (props.titles ?? []).map((title) => ({
@@ -136,76 +130,6 @@ export class StreamingCommunityClient {
         );
 
         return iframeSrc;
-    }
-
-    /**
-     * Get the data (props) of a page of the site, an Inertia app.
-     * Once the asset version of the app is known, the page is asked as JSON
-     * (`X-Inertia`); otherwise, or if the site doesn't answer with JSON,
-     * the data is read from the HTML page, which also brings the version.
-     * The site answers 409 when the version changed (the site was updated):
-     * then the page is asked again as HTML.
-     */
-    private async getPage<TProps>(
-        url: string,
-        params?: Record<string, string | number>,
-    ): Promise<TProps> {
-        const version = this.inertiaVersion;
-
-        const response = await firstValueFrom(
-            this.http.get<string>(url, {
-                params,
-                headers: version
-                    ? {
-                          Accept: 'text/html, application/xhtml+xml',
-                          'X-Inertia': 'true',
-                          'X-Inertia-Version': version,
-                          'X-Requested-With': 'XMLHttpRequest',
-                      }
-                    : { Accept: 'text/html' },
-                responseType: 'text',
-                validateStatus: (status) =>
-                    (status >= 200 && status < 300) ||
-                    (version !== undefined && status === 409),
-            }),
-        );
-
-        if (response.status === 409) {
-            this.inertiaVersion = undefined;
-            return this.getPage(url, params);
-        }
-
-        const isJson = String(response.headers['content-type'] ?? '').includes(
-            'application/json',
-        );
-
-        this.logger.debug(
-            `Loaded the page ${url} as ${isJson ? 'JSON' : 'HTML'}`,
-        );
-
-        const page: StreamingCommunityPageJsonDto<TProps> = isJson
-            ? JSON.parse(response.data)
-            : this.parsePage<TProps>(response.data);
-
-        this.inertiaVersion = page.version || undefined;
-
-        return page.props;
-    }
-
-    private parsePage<TProps>(
-        html: string,
-    ): StreamingCommunityPageJsonDto<TProps> {
-        const $ = cheerio.load(html);
-
-        const dataPage = $('[data-page]').first().attr('data-page');
-
-        if (!dataPage) {
-            throw new Error(
-                'Unable to extract Inertia page data from Streaming Community',
-            );
-        }
-
-        return JSON.parse(dataPage);
     }
 
     private decodeHtmlEntities(value: string): string {

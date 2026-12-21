@@ -1,5 +1,15 @@
 export const SEARCH_PROVIDERS = Symbol('SEARCH_PROVIDERS');
 
+/**
+ * The Inertia page data embedded in the HTML pages (`data-page` attribute).
+ */
+export class InertiaPageDto<TProps> {
+    props: TProps;
+
+    /** Asset version of the Inertia app, sent back to get the next pages as JSON. */
+    version?: string;
+}
+
 export class ProviderMediaDto {
     type: 'tv' | 'movie';
 

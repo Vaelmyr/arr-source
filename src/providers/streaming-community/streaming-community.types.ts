@@ -109,16 +109,6 @@ export class StreamingCommunityReleaseDto {
     muxedAudioLanguage?: string;
 }
 
-/**
- * The Inertia page data embedded in the HTML pages (`data-page` attribute).
- */
-export class StreamingCommunityPageJsonDto<TProps> {
-    props: TProps;
-
-    /** Asset version of the Inertia app, sent back to get the next pages as JSON. */
-    version?: string;
-}
-
 export class StreamingCommunityDownloadRefDataDto {
     @IsIn(['episode', 'movie'])
     type: 'episode' | 'movie';
