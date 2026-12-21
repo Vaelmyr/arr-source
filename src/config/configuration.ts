@@ -330,7 +330,13 @@ export class EnvConfigDto {
     STREAMING_COMMUNITY_AUDIO_LANGUAGE: string = 'ita';
 
     /**
-     * Base URL of VixCloud, the video host used by StreamingCommunity.
+     * Base URL of AnimeUnity, whose domain changes from time to time.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    ANIMEUNITY_URL: string = 'https://animeunity.cv';
+
+    /**
+     * Base URL of VixCloud, the video host used by StreamingCommunity and AnimeUnity.
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
     VIXCLOUD_URL: string = 'https://vixcloud.cc';
