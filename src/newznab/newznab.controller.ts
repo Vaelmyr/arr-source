@@ -67,9 +67,9 @@ export class NewznabController {
      * How the client numbers the seasons and episodes of the anime: as the
      * `numbering` parameter says (`tvdb` or `tmdb`, e.g. in the additional
      * parameters of the indexer), or else from the User-Agent: Sonarr
-     * (`Sonarr/<version> (<os>)`) as on TVDB, and Prowlarr too, which
-     * forwards the searches of Sonarr with its own; the others (HolyArrs)
-     * as on TMDB.
+     * (`Sonarr/<version> (<os>)`) as on TVDB, the others (HolyArrs) as on
+     * TMDB. Prowlarr forwards the searches of every app with its own
+     * User-Agent: through it, Sonarr needs `numbering=tvdb`.
      */
     private getEpisodeNumbering(
         numbering: unknown,
@@ -79,9 +79,6 @@ export class NewznabController {
             return numbering;
         }
 
-        return userAgent?.startsWith('Sonarr/') ||
-            userAgent?.startsWith('Prowlarr/')
-            ? 'tvdb'
-            : 'tmdb';
+        return userAgent?.startsWith('Sonarr/') ? 'tvdb' : 'tmdb';
     }
 }

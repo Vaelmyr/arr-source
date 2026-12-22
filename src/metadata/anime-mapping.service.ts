@@ -52,10 +52,18 @@ const TVDB_ATTRIBUTES: NumberingAttributes = {
     season: 'tvdbseason',
 };
 
+/** An anime of the episode list. */
+type EpisodeMapping = Pick<
+    AnimeMappingEntryDto,
+    'tvdbId' | 'tmdbTvId' | 'title' | 'numberings'
+>;
+
 interface AnimeMappingIndex {
     byAnilistId: Map<number, AnimeMappingEntryDto>;
     /** TVDB IDs of the TV shows, by TMDB ID. */
     tvdbIdsByTmdbTvId: Map<number, Set<number>>;
+    /** AniDB titles of the anime of the TV shows, by TVDB ID. */
+    titlesByTvdbId: Map<number, string[]>;
 }
 
 /**
@@ -124,17 +132,18 @@ export class AnimeMappingService {
             return undefined;
         }
 
-        const { numberings, ...ids } = entry;
+        const { numberings, anidbId, tvdbId, tmdbTvId } = entry;
         const other = numberings[numbering === 'tmdb' ? 'tvdb' : 'tmdb'];
         const mapping: AnimeMappingDto = {
-            ...ids,
+            anilistId,
+            anidbId,
+            tvdbId,
+            tmdbTvId,
             ...(numberings[numbering] ??
                 // The seasons of the other database, which usually match:
-                // not its absolute numbering, whose seasons don't, nor its
-                // absolute episodes (`E1160`), only for Sonarr on TVDB.
-                (other && !other.absoluteNumbering
-                    ? { ...other, absoluteEpisodes: false }
-                    : undefined) ?? {
+                // not its absolute numbering (`a`, on either database),
+                // whose seasons don't.
+                (other && !other.absoluteEpisodes ? other : undefined) ?? {
                     numberedBy: numbering,
                     episodeOffset: 0,
                     absoluteNumbering: false,
@@ -156,6 +165,8 @@ export class AnimeMappingService {
      * the announced seasons, still without episodes, are left out.
      * The ranges are of AniDB numbers, as in the list: the absolute ones
      * minus the episode offset of the anime.
+     * The single episodes of the list still override the TMDB seasons, and
+     * its excluded episodes (not on TMDB) are skipped in the counts.
      * Without TMDB (disabled, or failing) the seasons of the list are used.
      */
     private async withTmdbSeasons(
@@ -170,6 +181,21 @@ export class AnimeMappingService {
             const seasons = (
                 await this.tmdb.getSeasonEpisodeCounts(mapping.tmdbTvId)
             ).filter(({ episodes }) => episodes > 0);
+            const excluded = mapping.excludedEpisodes.toSorted((a, b) => a - b);
+
+            // The AniDB number of the episode at a TMDB position (from 1).
+            const toAnidbEpisode = (position: number) => {
+                let episode = position - mapping.episodeOffset;
+
+                for (const excludedEpisode of excluded) {
+                    if (excludedEpisode <= episode) {
+                        episode++;
+                    }
+                }
+
+                return episode;
+            };
+
             const episodeRanges: AnimeEpisodeRangeDto[] = [];
             let start = 1;
 
@@ -178,17 +204,26 @@ export class AnimeMappingService {
 
                 episodeRanges.push({
                     season,
-                    start: start - mapping.episodeOffset,
+                    start: toAnidbEpisode(start),
                     end: isLast
                         ? Number.MAX_SAFE_INTEGER
-                        : start + episodes - 1 - mapping.episodeOffset,
+                        : toAnidbEpisode(start + episodes) - 1,
                     offset: 0,
                 });
                 start += episodes;
             }
 
             return episodeRanges.length > 0
-                ? { ...mapping, episodeRanges }
+                ? {
+                      ...mapping,
+                      // The single episodes go first: they override.
+                      episodeRanges: [
+                          ...mapping.episodeRanges.filter(
+                              (range) => range.single,
+                          ),
+                          ...episodeRanges,
+                      ],
+                  }
                 : this.withListSeasons(mapping, tvdb);
         } catch (error) {
             this.logger.warn(
@@ -208,14 +243,16 @@ export class AnimeMappingService {
         mapping: AnimeMappingDto,
         tvdb: AnimeNumberingDto | undefined,
     ): AnimeMappingDto {
-        const ranges =
-            mapping.episodeRanges.length > 0
-                ? mapping.episodeRanges
-                : // Only the TVDB seasons: its single episodes and specials
+        const ranges = mapping.episodeRanges.some((range) => !range.single)
+            ? mapping.episodeRanges
+            : [
+                  ...mapping.episodeRanges,
+                  // Only the TVDB seasons: its single episodes and specials
                   // (e.g. recaps in season 0) are numbered as on TVDB.
-                  (tvdb?.episodeRanges ?? []).filter(
+                  ...(tvdb?.episodeRanges ?? []).filter(
                       (range) => !range.single && range.season > 0,
-                  );
+                  ),
+              ];
 
         if (ranges.length === 0) {
             return mapping;
@@ -241,6 +278,15 @@ export class AnimeMappingService {
                     : range,
             ),
         };
+    }
+
+    /**
+     * Get the AniDB titles of the anime of a TVDB TV show, the first season
+     * first: to search it by name when its titles aren't known otherwise
+     * (TMDB disabled or failing).
+     */
+    public async getTitlesByTvdbId(tvdbId: number): Promise<string[]> {
+        return (await this.getIndex())?.titlesByTvdbId.get(tvdbId) ?? [];
     }
 
     /**
@@ -272,7 +318,7 @@ export class AnimeMappingService {
             // Persisted, so that a restart doesn't download the lists again:
             // they expire `ttlSeconds` after the download, not after the load.
             const { downloadedAt, mappings } = await this.cache.get(
-                'anime-mapping:list:v10',
+                'anime-mapping:list:v11',
                 this.ttlSeconds,
                 async () => {
                     const mappings = await this.downloadMappings();
@@ -306,10 +352,30 @@ export class AnimeMappingService {
         const index: AnimeMappingIndex = {
             byAnilistId: new Map(),
             tvdbIdsByTmdbTvId: new Map(),
+            titlesByTvdbId: new Map(),
         };
 
         for (const mapping of mappings) {
             index.byAnilistId.set(mapping.anilistId, mapping);
+
+            if (mapping.tvdbId !== undefined && mapping.title) {
+                const titles = index.titlesByTvdbId.get(mapping.tvdbId) ?? [];
+                const tvdb = mapping.numberings.tvdb;
+                // The first season (or the whole TV show) first.
+                const isFirst =
+                    tvdb?.episodeOffset === 0 &&
+                    (tvdb.season === 1 || tvdb.absoluteEpisodes === true);
+
+                if (!titles.includes(mapping.title)) {
+                    if (isFirst) {
+                        titles.unshift(mapping.title);
+                    } else {
+                        titles.push(mapping.title);
+                    }
+                }
+
+                index.titlesByTvdbId.set(mapping.tvdbId, titles);
+            }
 
             if (
                 mapping.tmdbTvId !== undefined &&
@@ -351,6 +417,7 @@ export class AnimeMappingService {
 
                 tvdbId: episodeMapping?.tvdbId ?? entry.tvdb_id,
                 tmdbTvId: episodeMapping?.tmdbTvId ?? entry.themoviedb_id?.tv,
+                title: episodeMapping?.title,
 
                 numberings: episodeMapping
                     ? episodeMapping.numberings
@@ -409,23 +476,9 @@ export class AnimeMappingService {
      * Parse the AniDB -> TVDB/TMDB list (`anime-list-master.xml`), by AniDB
      * ID, with the TMDB and the TVDB numbering of each anime, when known.
      */
-    private parseEpisodeMappings(xml: string): Map<
-        number,
-        {
-            tvdbId?: number;
-            tmdbTvId?: number;
-            numberings: AnimeMappingEntryDto['numberings'];
-        }
-    > {
+    private parseEpisodeMappings(xml: string): Map<number, EpisodeMapping> {
         const $ = cheerio.load(xml, { xml: true });
-        const mappings = new Map<
-            number,
-            {
-                tvdbId?: number;
-                tmdbTvId?: number;
-                numberings: AnimeMappingEntryDto['numberings'];
-            }
-        >();
+        const mappings = new Map<number, EpisodeMapping>();
 
         $('anime').each((_, element) => {
             const anime = $(element);
@@ -453,6 +506,8 @@ export class AnimeMappingService {
             mappings.set(anidbId, {
                 tvdbId: this.parseInteger(anime.attr('tvdbid')),
                 tmdbTvId: this.parseInteger(anime.attr('tmdbtv')),
+                title:
+                    anime.children('name').first().text().trim() || undefined,
                 numberings: {
                     tmdb: this.parseNumbering(
                         animeAttr,

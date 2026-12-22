@@ -26,6 +26,7 @@ import {
 import {
     AnimeMappingDto,
     ReleaseEpisodeDto,
+    ShowEpisodeDto,
 } from '../../metadata/anime-mapping.types.js';
 import { AnimeUnityClient } from './anime-unity.client.js';
 import {
@@ -47,6 +48,12 @@ const EPISODES_PAGE_SIZE = 120;
  */
 const MAX_MAPPING_CANDIDATES = 20;
 
+/**
+ * Titles of the anime lists searched for a TV show by ID, without TMDB:
+ * the first season's ones find the others too.
+ */
+const MAX_MAPPED_TITLES = 2;
+
 /** Types of the anime that are TV shows (series of episodes). */
 const SERIES_TYPES = new Set(['tv', 'ona']);
 
@@ -54,6 +61,8 @@ const SERIES_TYPES = new Set(['tv', 'ona']);
  * A sequel title: the site names the later seasons after the first one,
  * with their number (`Frieren: Beyond Journey's End 2`), at times a part
  * (`Chitose Is in the Ramune Bottle Part 2`): the part isn't in the title.
+ * A part is read as a season too: only the lists tell when it continues
+ * the previous one instead (S01E13), as the mapped anime are numbered.
  */
 const SEQUEL_TITLE = /^(.*?\S)\s+(?:(?:Part|Parte|Cour)\s+)?(\d{1,2})$/i;
 
@@ -172,6 +181,13 @@ export class AnimeUnityProvider extends BaseProvider {
     private async searchByQuery(
         request: SearchRequestDto,
     ): Promise<AnimeUnityReleaseDto[]> {
+        if (!request.titles?.length) {
+            request = {
+                ...request,
+                titles: await this.getMappedTitles(request),
+            };
+        }
+
         const queries = [
             ...new Set(
                 [request.query, ...(request.titles ?? [])]
@@ -247,6 +263,42 @@ export class AnimeUnityProvider extends BaseProvider {
     }
 
     /**
+     * Get the titles of the TV show of a search by ID alone from the anime
+     * lists, when TMDB didn't resolve them (disabled or failing): e.g. a
+     * Sonarr search by absolute number (`tvdbid=81797&q=1160`).
+     */
+    private async getMappedTitles(
+        request: SearchRequestDto,
+    ): Promise<string[]> {
+        if (request.query?.trim() || request.type === SearchMediaType.MOVIE) {
+            return [];
+        }
+
+        const tvdbIds =
+            request.tvdbId !== undefined
+                ? [request.tvdbId]
+                : request.tmdbId !== undefined
+                  ? await this.animeMapping.getTvdbIdsByTmdbTvId(request.tmdbId)
+                  : [];
+
+        const titles = (
+            await Promise.all(
+                tvdbIds.map((tvdbId) =>
+                    this.animeMapping.getTitlesByTvdbId(tvdbId),
+                ),
+            )
+        ).flatMap((titles) => titles.slice(0, MAX_MAPPED_TITLES));
+
+        if (titles.length > 0) {
+            this.logger.debug(
+                `Searching TvdbId=${request.tvdbId}, TmdbId=${request.tmdbId} by the titles of the anime lists: ${titles.join(', ')}`,
+            );
+        }
+
+        return titles;
+    }
+
+    /**
      * Get the releases of the TV show of the search request from the anime
      * mapped to its seasons and episodes (`Attack on Titan: The Final
      * Season Part 2` episode 4 is `Attack on Titan` S04E20), with the IDs
@@ -272,11 +324,12 @@ export class AnimeUnityProvider extends BaseProvider {
 
         const { seasonNumber, episodeNumber } = request;
 
-        // The title of the TV show, as Sonarr searches it.
+        // The title of the TV show, as Sonarr searches it or else of its
+        // first season on the site (usually in English): the TMDB ones are
+        // localized.
         const title =
             request.query?.trim() ||
-            request.titles?.[0] ||
-            seasons[0].media.canonicalTitle;
+            this.getFirstSeason(seasons).media.canonicalTitle;
 
         const matches = seasons.map((season): AnimeUnityMediaMatch => ({
             ...season,
@@ -323,20 +376,37 @@ export class AnimeUnityProvider extends BaseProvider {
         };
 
         if (request.absoluteEpisodeNumber !== undefined) {
-            // Only the anime in absolute numbering: the seasons of the
-            // others aren't known by their absolute numbers.
+            const absoluteEpisode = request.absoluteEpisodeNumber;
+            let seasonStarts: Map<number, number> | undefined;
+
             for (const match of matches) {
-                const number = fromAbsoluteEpisode(
-                    match.mapping!,
-                    request.absoluteEpisodeNumber,
+                const mapping = match.mapping!;
+                const number = fromAbsoluteEpisode(mapping, absoluteEpisode);
+
+                if (number !== undefined || mapping.absoluteEpisodes) {
+                    await addEpisode(
+                        match,
+                        number,
+                        number === undefined
+                            ? undefined
+                            : toReleaseEpisode(mapping, number),
+                    );
+                    continue;
+                }
+
+                // An anime by season: its absolute numbers follow the
+                // seasons of the TV show (Attack on Titan 30 is S02E05).
+                seasonStarts ??= await this.getSeasonStarts(matches);
+
+                const showEpisode = this.toSeasonEpisode(
+                    seasonStarts,
+                    absoluteEpisode,
                 );
 
                 await addEpisode(
                     match,
-                    number,
-                    number === undefined
-                        ? undefined
-                        : toReleaseEpisode(match.mapping!, number),
+                    showEpisode && fromShowEpisode(mapping, showEpisode),
+                    showEpisode,
                 );
             }
         } else if (seasonNumber !== undefined && episodeNumber !== undefined) {
@@ -355,7 +425,7 @@ export class AnimeUnityProvider extends BaseProvider {
         } else {
             const selected =
                 seasonNumber === undefined
-                    ? [this.getLatestSeason(matches)]
+                    ? [await this.getLatestSeason(matches)]
                     : matches.filter((match) =>
                           hasShowSeason(match.mapping!, seasonNumber),
                       );
@@ -586,15 +656,158 @@ export class AnimeUnityProvider extends BaseProvider {
     }
 
     /**
-     * The anime with the latest episode of the TV show, by its last episode.
+     * The anime with the first episode of the TV show, by its first episode
+     * (the specials last).
      */
-    private getLatestSeason(
+    private getFirstSeason(
         matches: AnimeUnityMediaMatch[],
     ): AnimeUnityMediaMatch {
-        const lastEpisodes = matches.map((match) => {
+        const firstEpisodes = matches.map((match) => {
+            const first = toShowEpisode(match.mapping!, 1);
+
+            return {
+                match,
+                season:
+                    !first || first.season === 0
+                        ? Number.MAX_SAFE_INTEGER
+                        : first.season,
+                episode: first?.episode ?? Number.MAX_SAFE_INTEGER,
+            };
+        });
+
+        return firstEpisodes.reduce((first, current) =>
+            current.season < first.season ||
+            (current.season === first.season && current.episode < first.episode)
+                ? current
+                : first,
+        ).match;
+    }
+
+    /**
+     * The absolute number of the first episode of each season of the TV
+     * show (from 1), counting the episodes of its anime on the site: only
+     * as far as the seasons are complete, without gaps (an anime of the
+     * TV show not on the site, or not among the results). A season is
+     * counted up to its last episode on the site: an anime of its end
+     * missing from the site shifts the later ones.
+     */
+    private async getSeasonStarts(
+        matches: AnimeUnityMediaMatch[],
+    ): Promise<Map<number, number>> {
+        // The episodes of the TV show of each season covered by the anime.
+        const covered = new Map<number, Set<number>>();
+        const cover = (season: number, episode: number) => {
+            if (season > 0) {
+                covered.set(
+                    season,
+                    (covered.get(season) ?? new Set()).add(episode),
+                );
+            }
+        };
+
+        const lastNumbers = await Promise.all(
+            matches.map((match) => this.getLastEpisodeNumber(match.anime)),
+        );
+
+        for (const [index, match] of matches.entries()) {
+            const mapping = match.mapping!;
+            const last = lastNumbers[index];
+
+            for (let episode = 1; episode <= last; episode++) {
+                const showEpisode = toShowEpisode(mapping, episode);
+
+                if (showEpisode) {
+                    cover(showEpisode.season, showEpisode.episode);
+                }
+            }
+
+            // The other episodes of the TV show of a double episode.
+            for (const range of mapping.episodeRanges) {
+                if (range.extra && range.start <= last) {
+                    cover(range.season, range.start + range.offset);
+                }
+            }
+        }
+
+        const starts = new Map<number, number>();
+        let start = 1;
+
+        for (let season = 1; covered.has(season); season++) {
+            starts.set(season, start);
+
+            const episodes = covered.get(season)!;
+            const size = Math.max(...episodes);
+
+            // A gap: the starts of the later seasons aren't known.
+            if (episodes.size !== size) {
+                break;
+            }
+
+            start += size;
+        }
+
+        this.logger.debug(
+            `Absolute starts of the seasons: ${[...starts].map(([season, start]) => `S${season}=${start}`).join(', ')}`,
+        );
+
+        return starts;
+    }
+
+    /**
+     * The season and episode of an absolute episode number, from the
+     * absolute starts of the seasons: in the last one starting before it.
+     */
+    private toSeasonEpisode(
+        seasonStarts: Map<number, number>,
+        absoluteEpisode: number,
+    ): ShowEpisodeDto | undefined {
+        let showEpisode: ShowEpisodeDto | undefined;
+
+        for (const [season, start] of seasonStarts) {
+            if (start <= absoluteEpisode) {
+                showEpisode = { season, episode: absoluteEpisode - start + 1 };
+            }
+        }
+
+        return showEpisode;
+    }
+
+    /**
+     * The number of the last episode of an anime on the site: not its
+     * episodes count, as the numbers drift from the positions (`.5`
+     * episodes, numbering not from 1). 0 without episodes.
+     */
+    private async getLastEpisodeNumber(
+        anime: AnimeUnityAnimeDto,
+    ): Promise<number> {
+        const total = this.getEpisodesCount(anime);
+
+        if (total === 0) {
+            return 0;
+        }
+
+        const episodes = await this.getEpisodes(anime, total, total);
+
+        return Math.max(
+            0,
+            ...episodes.map((episode) => episode.seq_number_end),
+        );
+    }
+
+    /**
+     * The anime with the latest episode of the TV show, by its last episode.
+     */
+    private async getLatestSeason(
+        matches: AnimeUnityMediaMatch[],
+    ): Promise<AnimeUnityMediaMatch> {
+        const lastNumbers = await Promise.all(
+            matches.map((match) => this.getLastEpisodeNumber(match.anime)),
+        );
+
+        const lastEpisodes = matches.map((match, index) => {
             const last = toShowEpisode(
                 match.mapping!,
-                Math.max(1, this.getEpisodesCount(match.anime)),
+                Math.max(1, lastNumbers[index]),
             );
 
             if (last) {
@@ -725,12 +938,57 @@ export class AnimeUnityProvider extends BaseProvider {
 
     /**
      * Read the season of an anime from its title alone, without a query
-     * to match (browse): a sequel title is a later season.
+     * to match (browse): a sequel title is a later season only if the site
+     * has an anime with its base title, the first season (`Frieren 2`,
+     * not `Kaiju No. 8`).
      */
-    private toSeason(anime: AnimeUnityAnimeDto): AnimeUnityMediaMatch {
+    private async toTitleSeason(
+        anime: AnimeUnityAnimeDto,
+    ): Promise<AnimeUnityMediaMatch> {
         const candidates = this.getMediaCandidates(anime);
+        const sequel = candidates.at(-1)!;
 
-        return candidates.at(-1)!;
+        if (sequel.seasonNumber === undefined || sequel.seasonNumber === 1) {
+            return sequel;
+        }
+
+        return (await this.hasAnimeTitled(sequel.media.canonicalTitle, anime))
+            ? sequel
+            : candidates[0];
+    }
+
+    /**
+     * Check if the site has another TV show anime with the given title.
+     * Errors are logged: the title is then taken as not found.
+     */
+    private async hasAnimeTitled(
+        title: string,
+        other: AnimeUnityAnimeDto,
+    ): Promise<boolean> {
+        const normalized = title.trim().toLowerCase();
+
+        try {
+            const results = await this.cache.get(
+                this.cacheKey('search', normalized),
+                this.cacheTtl.search,
+                () => this.client.search(title),
+            );
+
+            return results.some(
+                (anime) =>
+                    anime.id !== other.id &&
+                    this.isOfType(anime, SearchMediaType.TV) &&
+                    [anime.title, anime.title_ja, anime.title_it].some(
+                        (animeTitle) =>
+                            animeTitle?.trim().toLowerCase() === normalized,
+                    ),
+            );
+        } catch (error) {
+            this.logger.warn(
+                `Could not search '${title}' on AnimeUnity: ${String(error)}`,
+            );
+            return false;
+        }
     }
 
     /**
@@ -1173,18 +1431,18 @@ export class AnimeUnityProvider extends BaseProvider {
         anime: AnimeUnityAnimeDto,
         numbering: EpisodeNumbering,
     ): Promise<AnimeUnityMediaMatch> {
-        const season = this.toSeason(anime);
-
         if (
             anime.type === 'movie' ||
             !(await this.animeMapping.isAvailable())
         ) {
-            return season;
+            return this.toTitleSeason(anime);
         }
 
         const mapping = await this.getMapping(anime, numbering);
         const mapped =
             mapping && this.toMappedSeason(anime, mapping, numbering);
+        const candidates = this.getMediaCandidates(anime);
+        const season = candidates.at(-1)!;
         // The sequel title only if the TV show has that season: `Kaiju
         // No. 8` is the first season, not `Kaiju No.` season 8.
         const titled =
@@ -1192,7 +1450,7 @@ export class AnimeUnityProvider extends BaseProvider {
             season.seasonNumber !== 1 &&
             mapping &&
             !hasShowSeason(mapping, season.seasonNumber)
-                ? this.getMediaCandidates(anime)[0]
+                ? candidates[0]
                 : season;
 
         if (mapped) {
@@ -1212,7 +1470,7 @@ export class AnimeUnityProvider extends BaseProvider {
         return mapping &&
             (mapping.season !== undefined || mapping.episodeRanges.length > 0)
             ? titled
-            : season;
+            : this.toTitleSeason(anime);
     }
 
     public validateDownloadRef(data: AnimeUnityDownloadRefDataDto) {

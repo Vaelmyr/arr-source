@@ -80,6 +80,9 @@ export class AnimeMappingEntryDto {
     tmdbTvId?: number;
 
     numberings: Partial<Record<EpisodeNumbering, AnimeNumberingDto>>;
+
+    /** The main title on AniDB (romanized), from the episode list. */
+    title?: string;
 }
 
 /**
