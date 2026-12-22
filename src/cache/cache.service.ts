@@ -55,7 +55,8 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
      * @param key Unique key of the request, e.g. `streaming-community:search:it:breaking bad`.
      * @param load Loads the value from the site. It must be JSON-serializable.
      * @param isCacheable Whether a loaded value is cached, e.g. not an empty
-     * response that may be filled soon.
+     * response that may be filled soon. A cached value that isn't (e.g.
+     * missing what the caller now needs) is loaded again.
      */
     public async get<T>(
         key: string,
@@ -75,7 +76,7 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
         }
 
         const promise = this.read<T>(versionedKey).then(async (cached) => {
-            if (cached !== undefined) {
+            if (cached !== undefined && isCacheable(cached)) {
                 return cached;
             }
 

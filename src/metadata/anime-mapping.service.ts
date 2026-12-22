@@ -140,7 +140,7 @@ export class AnimeMappingService {
         };
 
         return mapping.absoluteNumbering && numbering === 'tmdb'
-            ? this.withTmdbSeasons(mapping)
+            ? this.withTmdbSeasons(mapping, numberings.tvdb)
             : mapping;
     }
 
@@ -152,12 +152,14 @@ export class AnimeMappingService {
      * the announced seasons, still without episodes, are left out.
      * The ranges are of AniDB numbers, as in the list: the absolute ones
      * minus the episode offset of the anime.
+     * Without TMDB (disabled, or failing) the seasons of the list are used.
      */
     private async withTmdbSeasons(
         mapping: AnimeMappingDto,
+        tvdb: AnimeNumberingDto | undefined,
     ): Promise<AnimeMappingDto> {
         if (!this.tmdb.isEnabled || mapping.tmdbTvId === undefined) {
-            return mapping;
+            return this.withListSeasons(mapping, tvdb);
         }
 
         try {
@@ -183,13 +185,46 @@ export class AnimeMappingService {
 
             return episodeRanges.length > 0
                 ? { ...mapping, episodeRanges }
-                : mapping;
+                : this.withListSeasons(mapping, tvdb);
         } catch (error) {
             this.logger.warn(
                 `Could not load the TMDB seasons of TmdbId=${mapping.tmdbTvId}: ${String(error)}`,
             );
+            return this.withListSeasons(mapping, tvdb);
+        }
+    }
+
+    /**
+     * The seasons of an anime in absolute numbering from the list, without
+     * TMDB: its TMDB ones or else the TVDB ones, which usually match.
+     * As with TMDB, the last season takes all the episodes after its start.
+     * Without any, the episodes are searched by their absolute number alone.
+     */
+    private withListSeasons(
+        mapping: AnimeMappingDto,
+        tvdb: AnimeNumberingDto | undefined,
+    ): AnimeMappingDto {
+        const ranges =
+            mapping.episodeRanges.length > 0
+                ? mapping.episodeRanges
+                : (tvdb?.episodeRanges ?? []);
+
+        if (ranges.length === 0) {
             return mapping;
         }
+
+        const last = ranges.reduce((last, range) =>
+            range.end > last.end ? range : last,
+        );
+
+        return {
+            ...mapping,
+            episodeRanges: ranges.map((range) =>
+                range === last
+                    ? { ...range, end: Number.MAX_SAFE_INTEGER }
+                    : range,
+            ),
+        };
     }
 
     /**
@@ -223,10 +258,12 @@ export class AnimeMappingService {
             const { downloadedAt, mappings } = await this.cache.get(
                 'anime-mapping:list:v7',
                 this.ttlSeconds,
-                async () => ({
-                    downloadedAt: Date.now(),
-                    mappings: await this.downloadMappings(),
-                }),
+                async () => {
+                    const mappings = await this.downloadMappings();
+
+                    // When cached: the cache expires `ttlSeconds` after.
+                    return { downloadedAt: Date.now(), mappings };
+                },
             );
 
             this.index = this.buildIndex(mappings);

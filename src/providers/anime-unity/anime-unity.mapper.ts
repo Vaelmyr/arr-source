@@ -89,7 +89,9 @@ export class AnimeUnityMapper extends AutomapperProfile {
                 // burned into the video.
                 forMember(
                     (d) => d.subtitleLanguages,
-                    mapFrom((s) => (s.language === 'ita' ? [] : ['ita'])),
+                    mapFrom((s) =>
+                        toLanguageCode(s.language) === 'ita' ? [] : ['ita'],
+                    ),
                 ),
                 forMember(
                     (d) => d.downloadRef,

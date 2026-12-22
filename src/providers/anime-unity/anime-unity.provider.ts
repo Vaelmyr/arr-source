@@ -252,14 +252,16 @@ export class AnimeUnityProvider extends BaseProvider {
     ): Promise<
         { releases: AnimeUnityReleaseDto[]; animeIds: Set<number> } | undefined
     > {
-        const seasons = await this.getMappedSeasons(
+        const show = await this.getMappedSeasons(
             results.filter((anime) => anime.type !== 'movie'),
             request,
         );
 
-        if (!seasons) {
+        if (!show) {
             return undefined;
         }
+
+        const { seasons, animeIds } = show;
 
         const { seasonNumber, episodeNumber } = request;
 
@@ -374,10 +376,7 @@ export class AnimeUnityProvider extends BaseProvider {
             )
         ).flat();
 
-        return {
-            releases,
-            animeIds: new Set(matches.map((match) => match.anime.id)),
-        };
+        return { releases, animeIds };
     }
 
     /**
@@ -386,39 +385,41 @@ export class AnimeUnityProvider extends BaseProvider {
      * of the anime matching the title (e.g. its first season).
      * The IDs of the anime are loaded from their page, for the first
      * results only. `undefined` when none is found.
+     *
+     * Also the IDs of all the anime of the TV show, even those without
+     * usable seasons: they aren't matched by title, with wrong numbers.
      */
     private async getMappedSeasons(
         results: AnimeUnityAnimeDto[],
         request: SearchRequestDto,
-    ): Promise<AnimeUnityMediaMatch[] | undefined> {
+    ): Promise<
+        { seasons: AnimeUnityMediaMatch[]; animeIds: Set<number> } | undefined
+    > {
         if (!(await this.animeMapping.isAvailable())) {
             return undefined;
         }
 
-        const candidates = (
+        const mapped = (
             await Promise.all(
                 results.slice(0, MAX_MAPPING_CANDIDATES).map(async (anime) => {
                     const mapping = await this.getMapping(
                         anime,
-
                         request.episodeNumbering,
                     );
 
-                    return mapping
-                        ? this.toMappedSeason(
-                              anime,
-                              mapping,
-                              request.episodeNumbering,
-                          )
-                        : undefined;
+                    return mapping && { anime, mapping };
                 }),
             )
-        ).filter((match) => match !== undefined);
+        ).filter((entry) => entry !== undefined);
+
+        const candidates = mapped
+            .map(({ anime, mapping }) =>
+                this.toMappedSeason(anime, mapping, request.episodeNumbering),
+            )
+            .filter((match) => match !== undefined);
 
         const show = await this.getRequestedShow(candidates, request);
-        const seasons = candidates.filter((match) => {
-            const { tvdbId, tmdbTvId } = match.mapping!;
-
+        const isOfShow = ({ tvdbId, tmdbTvId }: AnimeMappingDto) => {
             // Numbered as on TMDB, by its TMDB show when known: a TVDB show
             // can be split in more TMDB ones, numbered on their own.
             if (
@@ -430,9 +431,20 @@ export class AnimeUnityProvider extends BaseProvider {
             }
 
             return tvdbId !== undefined && show.tvdbIds.has(tvdbId);
-        });
+        };
 
-        return seasons.length > 0 ? seasons : undefined;
+        const seasons = candidates.filter((match) => isOfShow(match.mapping!));
+
+        return seasons.length > 0
+            ? {
+                  seasons,
+                  animeIds: new Set(
+                      mapped
+                          .filter(({ mapping }) => isOfShow(mapping))
+                          .map(({ anime }) => anime.id),
+                  ),
+              }
+            : undefined;
     }
 
     /**
@@ -895,7 +907,8 @@ export class AnimeUnityProvider extends BaseProvider {
                 this.cacheTtl.episode,
                 () => this.client.getEpisodeDownloads(episode.id),
                 // A new episode may be listed before its videos are ready,
-                // in some languages only (e.g. the Italian dub later).
+                // in some languages only (e.g. the Italian dub later): the
+                // cached downloads without a requested video are reloaded.
                 (downloads) =>
                     downloads.length > 0 &&
                     downloads.every(
@@ -1128,8 +1141,9 @@ export class AnimeUnityProvider extends BaseProvider {
             signal,
         });
 
-        const matchingStream = hlsStreams.find(
-            (stream) => stream.quality === downloadRefData.quality,
+        const matchingStream = this.findStream(
+            hlsStreams,
+            downloadRefData.quality,
         );
 
         if (!matchingStream) {
@@ -1146,6 +1160,40 @@ export class AnimeUnityProvider extends BaseProvider {
                 ? undefined
                 : toLanguageCode(downloadRefData.language),
         };
+    }
+
+    /**
+     * Find the HLS stream of a quality of the site's downloads: the one of
+     * that height or else the nearest, as the stream can be a bit shorter
+     * (e.g. `1036p` for a `1080p` download not in 16:9).
+     */
+    private findStream(
+        streams: HlsStreamDto[],
+        quality: string | undefined,
+    ): HlsStreamDto | undefined {
+        const height = parseInt(quality ?? '', 10);
+        const heights = streams.map((stream) =>
+            parseInt(stream.quality ?? '', 10),
+        );
+
+        if (Number.isNaN(height)) {
+            return streams.find((stream) => stream.quality === quality);
+        }
+
+        let nearest: number | undefined;
+
+        for (const [index, streamHeight] of heights.entries()) {
+            if (
+                !Number.isNaN(streamHeight) &&
+                (nearest === undefined ||
+                    Math.abs(streamHeight - height) <
+                        Math.abs(heights[nearest] - height))
+            ) {
+                nearest = index;
+            }
+        }
+
+        return nearest === undefined ? undefined : streams[nearest];
     }
 
     /**
