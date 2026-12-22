@@ -27,16 +27,17 @@ export function buildEpisodeTag(
  * Release title tags recognized by Sonarr/Radarr for each audio language,
  * by ISO 639-2 code (both the bibliographic and terminology forms).
  * Languages without a known tag are left out of the title.
+ * Sonarr reads `GER`, `FRE` and `JPN` as unknown: the full names instead.
  */
 const LANGUAGE_TAGS: Record<string, string> = {
     ita: 'ITA',
     eng: 'ENG',
-    ger: 'GER',
-    deu: 'GER',
-    fre: 'FRE',
-    fra: 'FRE',
+    ger: 'GERMAN',
+    deu: 'GERMAN',
+    fre: 'FRENCH',
+    fra: 'FRENCH',
     spa: 'SPA',
-    jpn: 'JPN',
+    jpn: 'JAPANESE',
 };
 
 const languageNames = new Intl.DisplayNames(['en'], { type: 'language' });
