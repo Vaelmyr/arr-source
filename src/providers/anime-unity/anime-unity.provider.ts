@@ -920,21 +920,67 @@ export class AnimeUnityProvider extends BaseProvider {
 
         return (
             await Promise.all(
-                [...series, ...movies].flatMap(({ anime, episodes }) => {
-                    const match = this.toSeason(anime);
+                [...series, ...movies].map(async ({ anime, episodes }) => {
+                    const match = await this.toBrowseMatch(anime);
 
-                    return [...episodes.values()]
-                        .slice(0, this.browseEpisodesPerSeries)
-                        .map((episodeVideos) =>
-                            this.searchEpisode(
-                                match,
-                                episodeVideos[0].episode,
-                                episodeVideos,
-                            ),
-                        );
+                    return Promise.all(
+                        [...episodes.values()]
+                            .slice(0, this.browseEpisodesPerSeries)
+                            .map((episodeVideos) => {
+                                const episode = episodeVideos[0].episode;
+                                const tvdbEpisode =
+                                    match.mapping &&
+                                    toTvdbEpisode(
+                                        match.mapping,
+                                        episode.seq_number_start,
+                                    );
+
+                                // Not on TVDB, as in the searches.
+                                if (match.mapping && !tvdbEpisode) {
+                                    return [];
+                                }
+
+                                return this.searchEpisode(
+                                    match,
+                                    episode,
+                                    episodeVideos,
+                                    tvdbEpisode,
+                                );
+                            }),
+                    );
                 }),
             )
-        ).flat();
+        ).flat(2);
+    }
+
+    /**
+     * Read an anime of the latest episodes as a media: a TV show mapped to
+     * its TVDB seasons, as in the searches, or else by its title alone.
+     * The title is still read from the anime: the site has no title of the
+     * whole TV show.
+     */
+    private async toBrowseMatch(
+        anime: AnimeUnityAnimeDto,
+    ): Promise<AnimeUnityMediaMatch> {
+        const season = this.toSeason(anime);
+
+        if (
+            anime.type === 'movie' ||
+            !(await this.animeMapping.isAvailable())
+        ) {
+            return season;
+        }
+
+        const mapping = await this.getMapping(anime);
+        const mapped = mapping && this.toMappedSeason(anime, mapping);
+
+        return mapped
+            ? {
+                  anime,
+                  mapping,
+                  media: { ...season.media, tvdbId: mapped.media.tvdbId },
+              }
+            : season;
     }
 
     public validateDownloadRef(data: AnimeUnityDownloadRefDataDto) {
