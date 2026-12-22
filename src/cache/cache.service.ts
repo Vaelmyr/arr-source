@@ -27,8 +27,11 @@ const PRUNE_INTERVAL_MS = 60 * 60 * 1000;
 export class CacheService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(CacheService.name);
 
-    /** Loads in progress, by key. */
-    private readonly loading = new Map<string, Promise<unknown>>();
+    /** Loads in progress, by key, and whether the value is the cached one. */
+    private readonly loading = new Map<
+        string,
+        Promise<{ value: unknown; cached: boolean }>
+    >();
 
     private pruneTimer?: NodeJS.Timeout;
 
@@ -72,12 +75,18 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
         const loading = this.loading.get(versionedKey);
 
         if (loading) {
-            return loading as Promise<T>;
+            const shared = await loading;
+
+            // A cached value checked by another caller may miss what this
+            // one needs: then it's loaded again.
+            return !shared.cached || isCacheable(shared.value as T)
+                ? (shared.value as T)
+                : this.get(key, ttlSeconds, load, isCacheable);
         }
 
         const promise = this.read<T>(versionedKey).then(async (cached) => {
             if (cached !== undefined && isCacheable(cached)) {
-                return cached;
+                return { value: cached, cached: true };
             }
 
             this.logger.debug(`Cache miss for '${key}'`);
@@ -88,13 +97,13 @@ export class CacheService implements OnModuleInit, OnModuleDestroy {
                 await this.write(versionedKey, value, ttlSeconds);
             }
 
-            return value;
+            return { value, cached: false };
         });
 
         this.loading.set(versionedKey, promise);
 
         try {
-            return await promise;
+            return (await promise).value;
         } finally {
             this.loading.delete(versionedKey);
         }

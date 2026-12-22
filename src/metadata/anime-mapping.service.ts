@@ -213,7 +213,15 @@ export class AnimeMappingService {
             return mapping;
         }
 
-        const last = ranges.reduce((last, range) =>
+        // Of the ranges, not of the single episodes (e.g. a recap after
+        // the last range, in the specials).
+        const seasonRanges = ranges.filter((range) => !range.single);
+
+        if (seasonRanges.length === 0) {
+            return mapping;
+        }
+
+        const last = seasonRanges.reduce((last, range) =>
             range.end > last.end ? range : last,
         );
 
@@ -256,7 +264,7 @@ export class AnimeMappingService {
             // Persisted, so that a restart doesn't download the lists again:
             // they expire `ttlSeconds` after the download, not after the load.
             const { downloadedAt, mappings } = await this.cache.get(
-                'anime-mapping:list:v7',
+                'anime-mapping:list:v8',
                 this.ttlSeconds,
                 async () => {
                     const mappings = await this.downloadMappings();
@@ -488,17 +496,27 @@ export class AnimeMappingService {
                 });
             }
 
-            // Single episodes, as `;anidb-show;` (`-0`: not in the TV show).
-            for (const [, anidb, show] of mapping.text.matchAll(
-                /;(\d+)-(\d+)/g,
+            // Single episodes, as `;anidb-show;` (`-0`: not in the TV show),
+            // or `;anidb-show+show;` when they are more in the TV show.
+            for (const [, anidb, shows] of mapping.text.matchAll(
+                /;(\d+)-(\d+(?:\+\d+)*)/g,
             )) {
-                if (Number(show) > 0) {
-                    singleEpisodes.push({
-                        season,
-                        start: Number(anidb),
-                        end: Number(anidb),
-                        offset: Number(show) - Number(anidb),
-                    });
+                const [show, ...extras] = shows.split('+').map(Number);
+
+                if (show > 0) {
+                    singleEpisodes.push(
+                        ...[
+                            show,
+                            ...extras.filter((episode) => episode > 0),
+                        ].map((episode, index) => ({
+                            season,
+                            start: Number(anidb),
+                            end: Number(anidb),
+                            offset: episode - Number(anidb),
+                            single: true,
+                            extra: index > 0,
+                        })),
+                    );
                 } else {
                     excludedEpisodes.push(Number(anidb));
                 }
@@ -545,7 +563,8 @@ export function toShowEpisode(
     }
 
     const range = mapping.episodeRanges.find(
-        (range) => range.start <= episode && episode <= range.end,
+        (range) =>
+            !range.extra && range.start <= episode && episode <= range.end,
     );
 
     if (range) {
@@ -609,8 +628,16 @@ export function fromShowEpisode(
         const mapped = toShowEpisode(mapping, episode);
 
         return (
-            mapped?.season === showEpisode.season &&
-            mapped.episode === showEpisode.episode
+            (mapped?.season === showEpisode.season &&
+                mapped.episode === showEpisode.episode) ||
+            // The other episodes of the TV show of a single episode.
+            mapping.episodeRanges.some(
+                (range) =>
+                    range.extra &&
+                    range.season === showEpisode.season &&
+                    range.start === episode &&
+                    episode + range.offset === showEpisode.episode,
+            )
         );
     });
 }

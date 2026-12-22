@@ -28,6 +28,13 @@ export class AnimeEpisodeRangeDto {
     start: number;
     end: number;
     offset: number;
+    /** A single episode of the mapping text (`;anidb-show;`). */
+    single?: boolean;
+    /**
+     * Another episode of the TV show of a single episode (`;1-1+2;`): the
+     * AniDB episode is found from it, but it is numbered as the first one.
+     */
+    extra?: boolean;
 }
 
 /**

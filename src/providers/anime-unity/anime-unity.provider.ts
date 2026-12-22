@@ -851,6 +851,14 @@ export class AnimeUnityProvider extends BaseProvider {
                         ...((await getPage(first)).episodes ?? []),
                         ...episodes,
                     ];
+                } else if (numbers.length === 0 && total > 0 && first > total) {
+                    // Past the last page (empty): the numbers drifted past
+                    // the positions, start again from the last page.
+                    first = last =
+                        Math.floor((total - 1) / EPISODES_PAGE_SIZE) *
+                            EPISODES_PAGE_SIZE +
+                        1;
+                    episodes = (await getPage(first)).episodes ?? [];
                 } else {
                     break;
                 }
