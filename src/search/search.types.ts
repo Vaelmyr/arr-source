@@ -3,6 +3,12 @@ export enum SearchMediaType {
     MOVIE = 'movie',
 }
 
+/**
+ * How a client numbers the seasons and episodes of the anime: as on TMDB
+ * (HolyArrs), or as on TVDB (Sonarr).
+ */
+export type EpisodeNumbering = 'tmdb' | 'tvdb';
+
 export class SearchDbIdentityDto {
     tvdbId?: number;
     tmdbId?: number;
@@ -32,6 +38,9 @@ export class SearchRequestDto extends SearchDbIdentityDto {
 
     seasonNumber?: number;
     episodeNumber?: number;
+
+    /** How the client numbers the seasons and episodes of the anime. */
+    episodeNumbering: EpisodeNumbering;
 
     isBrowse?: boolean;
 }

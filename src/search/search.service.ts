@@ -10,7 +10,11 @@ import {
 } from '../newznab/newznab.types.js';
 import { BaseProvider } from '../providers/base.provider.js';
 import { TmdbClient } from '../metadata/tmdb.client.js';
-import { SearchMediaType, type SearchRequestDto } from './search.types.js';
+import {
+    SearchMediaType,
+    type EpisodeNumbering,
+    type SearchRequestDto,
+} from './search.types.js';
 import {
     ProviderReleaseDto,
     SEARCH_PROVIDERS,
@@ -31,11 +35,12 @@ export class SearchService {
 
     async search(
         query: NewznabSearchQueryDto,
+        episodeNumbering: EpisodeNumbering,
     ): Promise<NewznabSearchResponseDto> {
         // Without a query (`isBrowse`) the providers return their latest
         // releases: Sonarr's RSS sync and indexer test rely on it.
         const searchRequest = await this.resolveMetadata(
-            this.toSearchRequest(query),
+            this.toSearchRequest(query, episodeNumbering),
         );
 
         const results = await Promise.allSettled(
@@ -145,7 +150,10 @@ export class SearchService {
         }
     }
 
-    private toSearchRequest(query: NewznabSearchQueryDto): SearchRequestDto {
+    private toSearchRequest(
+        query: NewznabSearchQueryDto,
+        episodeNumbering: EpisodeNumbering,
+    ): SearchRequestDto {
         const type = this.getMediaType(query);
 
         return {
@@ -155,6 +163,7 @@ export class SearchService {
 
             seasonNumber: this.parseNumber(query.season),
             episodeNumber: this.parseNumber(query.ep),
+            episodeNumbering,
 
             tvdbId: this.parseNumber(query.tvdbid),
             tmdbId: this.parseNumber(query.tmdbid),

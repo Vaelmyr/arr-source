@@ -1,3 +1,4 @@
+import type { EpisodeNumbering } from '../search/search.types.js';
 import { Injectable, Logger } from '@nestjs/common';
 import type {
     NewznabCapsResponseDto,
@@ -80,10 +81,13 @@ export class NewznabService {
      */
     public async search(
         query: NewznabSearchQueryDto,
+        episodeNumbering: EpisodeNumbering,
     ): Promise<NewznabSearchResponseDto> {
-        this.logger.debug(`Searching for query: ${JSON.stringify(query)}`);
+        this.logger.debug(
+            `Searching for query: ${JSON.stringify(query)}, EpisodeNumbering=${episodeNumbering}`,
+        );
 
-        return this.searchService.search(query);
+        return this.searchService.search(query, episodeNumbering);
     }
 
     /**

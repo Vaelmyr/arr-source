@@ -7,6 +7,7 @@ import { validateSync } from 'class-validator';
 import { BaseProvider } from '../base.provider.js';
 import { ProviderMediaDto, ProviderReleaseDto } from '../providers.types.js';
 import {
+    type EpisodeNumbering,
     SearchMediaType,
     type SearchRequestDto,
 } from '../../search/search.types.js';
@@ -142,7 +143,7 @@ export class AnimeUnityProvider extends BaseProvider {
         );
 
         const releases = request.isBrowse
-            ? await this.browse(request.type)
+            ? await this.browse(request.type, request.episodeNumbering)
             : await this.searchByQuery(request);
 
         const output: Array<ProviderReleaseDto<AnimeUnityDownloadRefDto>> =
@@ -392,7 +393,11 @@ export class AnimeUnityProvider extends BaseProvider {
         const candidates = (
             await Promise.all(
                 results.slice(0, MAX_MAPPING_CANDIDATES).map(async (anime) => {
-                    const mapping = await this.getMapping(anime);
+                    const mapping = await this.getMapping(
+                        anime,
+
+                        request.episodeNumbering,
+                    );
 
                     return mapping
                         ? this.toMappedSeason(anime, mapping)
@@ -447,6 +452,7 @@ export class AnimeUnityProvider extends BaseProvider {
      */
     private async getMapping(
         anime: AnimeUnityAnimeDto,
+        numbering: EpisodeNumbering,
     ): Promise<AnimeMappingDto | undefined> {
         try {
             const details = await this.cache.get(
@@ -456,7 +462,10 @@ export class AnimeUnityProvider extends BaseProvider {
             );
 
             return details.anilist_id
-                ? await this.animeMapping.getByAnilistId(details.anilist_id)
+                ? await this.animeMapping.getByAnilistId(
+                      details.anilist_id,
+                      numbering,
+                  )
                 : undefined;
         } catch (error) {
             this.logger.warn(
@@ -871,6 +880,7 @@ export class AnimeUnityProvider extends BaseProvider {
      */
     private async browse(
         type: SearchMediaType | undefined,
+        numbering: EpisodeNumbering,
     ): Promise<AnimeUnityReleaseDto[]> {
         let videos: AnimeUnityLatestVideoDto[];
 
@@ -929,7 +939,7 @@ export class AnimeUnityProvider extends BaseProvider {
         return (
             await Promise.all(
                 [...series, ...movies].map(async ({ anime, episodes }) => {
-                    const match = await this.toBrowseMatch(anime);
+                    const match = await this.toBrowseMatch(anime, numbering);
 
                     return Promise.all(
                         [...episodes.values()]
@@ -969,6 +979,7 @@ export class AnimeUnityProvider extends BaseProvider {
      */
     private async toBrowseMatch(
         anime: AnimeUnityAnimeDto,
+        numbering: EpisodeNumbering,
     ): Promise<AnimeUnityMediaMatch> {
         const season = this.toSeason(anime);
 
@@ -979,7 +990,7 @@ export class AnimeUnityProvider extends BaseProvider {
             return season;
         }
 
-        const mapping = await this.getMapping(anime);
+        const mapping = await this.getMapping(anime, numbering);
         const mapped = mapping && this.toMappedSeason(anime, mapping);
 
         return mapped

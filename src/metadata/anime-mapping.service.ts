@@ -9,24 +9,16 @@ import {
     AnimeEpisodeRangeDto,
     AnimeIdListEntryDto,
     AnimeMappingDto,
+    AnimeMappingEntryDto,
+    AnimeNumberingDto,
     ShowEpisodeDto,
 } from './anime-mapping.types.js';
+import type { EpisodeNumbering } from '../search/search.types.js';
 
 /** Wait before downloading the lists again after a failure. */
 const RETRY_AFTER_FAILURE_MS = 10 * 60 * 1000;
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
-
-/** How the episodes of an anime are numbered in its TV show. */
-type AnimeNumbering = Pick<
-    AnimeMappingDto,
-    | 'numberedBy'
-    | 'season'
-    | 'episodeOffset'
-    | 'absoluteNumbering'
-    | 'episodeRanges'
-    | 'excludedEpisodes'
->;
 
 /** A `<mapping>` of an anime in the episode list. */
 interface MappingElement {
@@ -36,7 +28,7 @@ interface MappingElement {
 
 /** The attributes of a database in the episode list. */
 interface NumberingAttributes {
-    database: 'tmdb' | 'tvdb';
+    database: EpisodeNumbering;
     /** Of `<anime>`: the default season, or `a` (absolute). */
     defaultSeason: string;
     /** Of `<anime>`. */
@@ -60,7 +52,7 @@ const TVDB_ATTRIBUTES: NumberingAttributes = {
 };
 
 interface AnimeMappingIndex {
-    byAnilistId: Map<number, AnimeMappingDto>;
+    byAnilistId: Map<number, AnimeMappingEntryDto>;
     /** TVDB IDs of the TV shows, by TMDB ID. */
     tvdbIdsByTmdbTvId: Map<number, Set<number>>;
 }
@@ -116,15 +108,36 @@ export class AnimeMappingService {
     }
 
     /**
-     * Get the mapping of an AniList anime, if known. `undefined` too when
-     * the lists can't be loaded: the callers fall back to the titles.
+     * Get the mapping of an AniList anime, if known, numbered as requested
+     * (or as on the other database, when the lists know only that one).
+     * `undefined` too when the lists can't be loaded: the callers fall back
+     * to the titles.
      */
     public async getByAnilistId(
         anilistId: number,
+        numbering: EpisodeNumbering,
     ): Promise<AnimeMappingDto | undefined> {
-        const mapping = (await this.getIndex())?.byAnilistId.get(anilistId);
+        const entry = (await this.getIndex())?.byAnilistId.get(anilistId);
 
-        return mapping?.absoluteNumbering && mapping.numberedBy === 'tmdb'
+        if (!entry) {
+            return undefined;
+        }
+
+        const { numberings, ...ids } = entry;
+        const other: EpisodeNumbering = numbering === 'tmdb' ? 'tvdb' : 'tmdb';
+        const mapping: AnimeMappingDto = {
+            ...ids,
+            ...(numberings[numbering] ??
+                numberings[other] ?? {
+                    numberedBy: numbering,
+                    episodeOffset: 0,
+                    absoluteNumbering: false,
+                    episodeRanges: [],
+                    excludedEpisodes: [],
+                }),
+        };
+
+        return mapping.absoluteNumbering && mapping.numberedBy === 'tmdb'
             ? this.withTmdbSeasons(mapping)
             : mapping;
     }
@@ -202,7 +215,7 @@ export class AnimeMappingService {
         try {
             // Persisted, so that a restart doesn't download the lists again.
             const mappings = await this.cache.get(
-                'anime-mapping:list:v5',
+                'anime-mapping:list:v6',
                 this.ttlSeconds,
                 () => this.downloadMappings(),
             );
@@ -223,7 +236,7 @@ export class AnimeMappingService {
         return this.index;
     }
 
-    private buildIndex(mappings: AnimeMappingDto[]): AnimeMappingIndex {
+    private buildIndex(mappings: AnimeMappingEntryDto[]): AnimeMappingIndex {
         const index: AnimeMappingIndex = {
             byAnilistId: new Map(),
             tvdbIdsByTmdbTvId: new Map(),
@@ -250,14 +263,14 @@ export class AnimeMappingService {
      * Download the two lists and join them by AniDB ID, keeping the anime
      * with an AniList ID.
      */
-    private async downloadMappings(): Promise<AnimeMappingDto[]> {
+    private async downloadMappings(): Promise<AnimeMappingEntryDto[]> {
         const [idList, episodeList] = await Promise.all([
             this.download<AnimeIdListEntryDto[]>(this.idMappingUrl, 'json'),
             this.download<string>(this.episodeMappingUrl, 'text'),
         ]);
 
         const episodeMappings = this.parseEpisodeMappings(episodeList);
-        const mappings: AnimeMappingDto[] = [];
+        const mappings: AnimeMappingEntryDto[] = [];
 
         for (const entry of idList) {
             if (!entry.anilist_id || !entry.anidb_id) {
@@ -273,24 +286,41 @@ export class AnimeMappingService {
                 tvdbId: episodeMapping?.tvdbId ?? entry.tvdb_id,
                 tmdbTvId: episodeMapping?.tmdbTvId ?? entry.themoviedb_id?.tv,
 
-                ...(episodeMapping?.numbering ?? {
-                    // The ID list knows the season of fewer anime, without offsets.
-                    numberedBy:
-                        entry.season?.tmdb !== undefined
-                            ? 'tmdb'
-                            : entry.season?.tvdb !== undefined
-                              ? 'tvdb'
-                              : undefined,
-                    season: entry.season?.tmdb ?? entry.season?.tvdb,
-                    episodeOffset: 0,
-                    absoluteNumbering: false,
-                    episodeRanges: [],
-                    excludedEpisodes: [],
-                }),
+                numberings: episodeMapping
+                    ? episodeMapping.numberings
+                    : {
+                          // The ID list knows the season of fewer anime,
+                          // without offsets.
+                          tmdb: this.toSeasonNumbering(
+                              'tmdb',
+                              entry.season?.tmdb,
+                          ),
+                          tvdb: this.toSeasonNumbering(
+                              'tvdb',
+                              entry.season?.tvdb,
+                          ),
+                      },
             });
         }
 
         return mappings;
+    }
+
+    /** The numbering of an anime that is all in one season, if known. */
+    private toSeasonNumbering(
+        numberedBy: EpisodeNumbering,
+        season: number | undefined,
+    ): AnimeNumberingDto | undefined {
+        return season === undefined
+            ? undefined
+            : {
+                  numberedBy,
+                  season,
+                  episodeOffset: 0,
+                  absoluteNumbering: false,
+                  episodeRanges: [],
+                  excludedEpisodes: [],
+              };
     }
 
     private async download<T>(
@@ -311,21 +341,24 @@ export class AnimeMappingService {
 
     /**
      * Parse the AniDB -> TVDB/TMDB list (`anime-list-master.xml`), by AniDB
-     * ID. The TMDB numbering is kept, as HolyArrs numbers the episodes, or
-     * the TVDB one for the anime without it: never a mix of the two.
+     * ID, with the TMDB and the TVDB numbering of each anime, when known.
      */
     private parseEpisodeMappings(xml: string): Map<
         number,
         {
             tvdbId?: number;
             tmdbTvId?: number;
-            numbering?: AnimeNumbering;
+            numberings: AnimeMappingEntryDto['numberings'];
         }
     > {
         const $ = cheerio.load(xml, { xml: true });
         const mappings = new Map<
             number,
-            { tvdbId?: number; tmdbTvId?: number; numbering?: AnimeNumbering }
+            {
+                tvdbId?: number;
+                tmdbTvId?: number;
+                numberings: AnimeMappingEntryDto['numberings'];
+            }
         >();
 
         $('anime').each((_, element) => {
@@ -354,17 +387,18 @@ export class AnimeMappingService {
             mappings.set(anidbId, {
                 tvdbId: this.parseInteger(anime.attr('tvdbid')),
                 tmdbTvId: this.parseInteger(anime.attr('tmdbtv')),
-                numbering:
-                    this.parseNumbering(
+                numberings: {
+                    tmdb: this.parseNumbering(
                         animeAttr,
                         mappingElements,
                         TMDB_ATTRIBUTES,
-                    ) ??
-                    this.parseNumbering(
+                    ),
+                    tvdb: this.parseNumbering(
                         animeAttr,
                         mappingElements,
                         TVDB_ATTRIBUTES,
                     ),
+                },
             });
         });
 
@@ -378,7 +412,7 @@ export class AnimeMappingService {
         animeAttr: (name: string) => string | undefined,
         mappingElements: MappingElement[],
         attributes: NumberingAttributes,
-    ): AnimeNumbering | undefined {
+    ): AnimeNumberingDto | undefined {
         const defaultSeason = animeAttr(attributes.defaultSeason)?.trim();
 
         // The single episodes go first: they override the ranges.
@@ -435,7 +469,9 @@ export class AnimeMappingService {
             season: this.parseInteger(defaultSeason),
             episodeOffset:
                 this.parseInteger(animeAttr(attributes.episodeOffset)) ?? 0,
-            absoluteNumbering: defaultSeason === 'a',
+            // On TVDB the ranges number the absolute anime by season.
+            absoluteNumbering:
+                defaultSeason === 'a' && attributes.database === 'tmdb',
             episodeRanges: [...singleEpisodes, ...episodeRanges],
             excludedEpisodes,
         };

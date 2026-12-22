@@ -1,3 +1,5 @@
+import type { EpisodeNumbering } from '../search/search.types.js';
+
 /**
  * An entry of the anime ID list (Fribb/anime-lists, `anime-list-full.json`):
  * the IDs of an anime on the anime and media databases.
@@ -29,20 +31,11 @@ export class AnimeEpisodeRangeDto {
 }
 
 /**
- * Where an anime (an AniDB entry: usually one season, or a part of one)
- * is in the TV show it belongs to. The seasons and episodes are numbered
- * as on TMDB, as HolyArrs numbers them, or as on TVDB for the anime that
- * the list maps to TVDB only.
+ * How the episodes of an anime are numbered in its TV show, on a database:
+ * TMDB, as HolyArrs numbers them, or TVDB, as Sonarr does.
  */
-export class AnimeMappingDto {
-    anilistId: number;
-    anidbId: number;
-
-    tvdbId?: number;
-    tmdbTvId?: number;
-
-    /** The database of the numbering below, when known. */
-    numberedBy?: 'tmdb' | 'tvdb';
+export class AnimeNumberingDto {
+    numberedBy: EpisodeNumbering;
     /**
      * The season of the episodes without an explicit range:
      * missing when the anime is in absolute numbering or unknown.
@@ -51,15 +44,42 @@ export class AnimeMappingDto {
     /** Added to the AniDB episode number to get the one of the TV show. */
     episodeOffset: number;
     /**
-     * Numbered without seasons (e.g. One Piece): the episode keeps the
-     * absolute number, in the season of its range (as HolyArrs numbers
-     * them, e.g. S16E657).
+     * Numbered without seasons on TMDB (e.g. One Piece): the episode keeps
+     * the absolute number, in the season of its range (as HolyArrs numbers
+     * them, e.g. S16E657). On TVDB the ranges number them by season.
      */
     absoluteNumbering: boolean;
     /** Episodes mapped explicitly, before the default season. */
     episodeRanges: AnimeEpisodeRangeDto[];
     /** Episodes that are not in the TV show (recaps and the like). */
     excludedEpisodes: number[];
+}
+
+/**
+ * The IDs of an anime (an AniDB entry: usually one season, or a part of
+ * one) and its numbering in the TV show it belongs to, on each database
+ * the lists know.
+ */
+export class AnimeMappingEntryDto {
+    anilistId: number;
+    anidbId: number;
+
+    tvdbId?: number;
+    tmdbTvId?: number;
+
+    numberings: Partial<Record<EpisodeNumbering, AnimeNumberingDto>>;
+}
+
+/**
+ * Where an anime is in the TV show it belongs to, numbered as requested
+ * (or as on the other database, when the lists know only that one).
+ */
+export class AnimeMappingDto extends AnimeNumberingDto {
+    anilistId: number;
+    anidbId: number;
+
+    tvdbId?: number;
+    tmdbTvId?: number;
 }
 
 /** A season and episode of a TV show. */
