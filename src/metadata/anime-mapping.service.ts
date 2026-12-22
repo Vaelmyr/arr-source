@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { firstValueFrom } from 'rxjs';
 import * as cheerio from 'cheerio';
 import { CacheService } from '../cache/cache.service.js';
+import { TmdbClient } from './tmdb.client.js';
 import {
     AnimeEpisodeRangeDto,
     AnimeIdListEntryDto,
@@ -19,6 +20,7 @@ const DOWNLOAD_TIMEOUT_MS = 60_000;
 /** How the episodes of an anime are numbered in its TV show. */
 type AnimeNumbering = Pick<
     AnimeMappingDto,
+    | 'numberedBy'
     | 'season'
     | 'episodeOffset'
     | 'absoluteNumbering'
@@ -34,6 +36,7 @@ interface MappingElement {
 
 /** The attributes of a database in the episode list. */
 interface NumberingAttributes {
+    database: 'tmdb' | 'tvdb';
     /** Of `<anime>`: the default season, or `a` (absolute). */
     defaultSeason: string;
     /** Of `<anime>`. */
@@ -43,12 +46,14 @@ interface NumberingAttributes {
 }
 
 const TMDB_ATTRIBUTES: NumberingAttributes = {
+    database: 'tmdb',
     defaultSeason: 'tmdbseason',
     episodeOffset: 'tmdboffset',
     season: 'tmdbseason',
 };
 
 const TVDB_ATTRIBUTES: NumberingAttributes = {
+    database: 'tvdb',
     defaultSeason: 'defaulttvdbseason',
     episodeOffset: 'episodeoffset',
     season: 'tvdbseason',
@@ -91,6 +96,7 @@ export class AnimeMappingService {
     constructor(
         private readonly http: HttpService,
         private readonly cache: CacheService,
+        private readonly tmdb: TmdbClient,
         config: ConfigService,
     ) {
         this.idMappingUrl = config.getOrThrow<string>('ANIME_ID_MAPPING_URL');
@@ -116,7 +122,56 @@ export class AnimeMappingService {
     public async getByAnilistId(
         anilistId: number,
     ): Promise<AnimeMappingDto | undefined> {
-        return (await this.getIndex())?.byAnilistId.get(anilistId);
+        const mapping = (await this.getIndex())?.byAnilistId.get(anilistId);
+
+        return mapping?.absoluteNumbering && mapping.numberedBy === 'tmdb'
+            ? this.withTmdbSeasons(mapping)
+            : mapping;
+    }
+
+    /**
+     * Take the seasons of an anime in absolute numbering from TMDB, when
+     * enabled: the list lags behind the airing, without the latest season.
+     * The episodes are counted across the seasons (One Piece season 16 is
+     * 643-692), and the last season takes all the episodes after its start.
+     */
+    private async withTmdbSeasons(
+        mapping: AnimeMappingDto,
+    ): Promise<AnimeMappingDto> {
+        if (!this.tmdb.isEnabled || mapping.tmdbTvId === undefined) {
+            return mapping;
+        }
+
+        try {
+            const seasons = await this.tmdb.getSeasonEpisodeCounts(
+                mapping.tmdbTvId,
+            );
+            const episodeRanges: AnimeEpisodeRangeDto[] = [];
+            let start = 1;
+
+            for (const [index, { season, episodes }] of seasons.entries()) {
+                const isLast = index === seasons.length - 1;
+
+                episodeRanges.push({
+                    season,
+                    start,
+                    end: isLast
+                        ? Number.MAX_SAFE_INTEGER
+                        : start + episodes - 1,
+                    offset: 0,
+                });
+                start += episodes;
+            }
+
+            return episodeRanges.length > 0
+                ? { ...mapping, episodeRanges }
+                : mapping;
+        } catch (error) {
+            this.logger.warn(
+                `Could not load the TMDB seasons of TmdbId=${mapping.tmdbTvId}: ${String(error)}`,
+            );
+            return mapping;
+        }
     }
 
     /**
@@ -147,7 +202,7 @@ export class AnimeMappingService {
         try {
             // Persisted, so that a restart doesn't download the lists again.
             const mappings = await this.cache.get(
-                'anime-mapping:list:v4',
+                'anime-mapping:list:v5',
                 this.ttlSeconds,
                 () => this.downloadMappings(),
             );
@@ -220,6 +275,12 @@ export class AnimeMappingService {
 
                 ...(episodeMapping?.numbering ?? {
                     // The ID list knows the season of fewer anime, without offsets.
+                    numberedBy:
+                        entry.season?.tmdb !== undefined
+                            ? 'tmdb'
+                            : entry.season?.tvdb !== undefined
+                              ? 'tvdb'
+                              : undefined,
                     season: entry.season?.tmdb ?? entry.season?.tvdb,
                     episodeOffset: 0,
                     absoluteNumbering: false,
@@ -369,6 +430,7 @@ export class AnimeMappingService {
         }
 
         return {
+            numberedBy: attributes.database,
             // `a`: absolute numbering, without seasons.
             season: this.parseInteger(defaultSeason),
             episodeOffset:

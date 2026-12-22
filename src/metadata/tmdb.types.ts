@@ -19,6 +19,9 @@ export class TmdbTvDetailsDto {
     name: string;
     original_name: string;
 
+    /** The seasons, with the specials as season 0. */
+    seasons?: Array<{ season_number: number; episode_count: number }>;
+
     alternative_titles?: {
         results: TmdbAlternativeTitleDto[];
     };

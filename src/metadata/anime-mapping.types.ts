@@ -41,6 +41,8 @@ export class AnimeMappingDto {
     tvdbId?: number;
     tmdbTvId?: number;
 
+    /** The database of the numbering below, when known. */
+    numberedBy?: 'tmdb' | 'tvdb';
     /**
      * The season of the episodes without an explicit range:
      * missing when the anime is in absolute numbering or unknown.

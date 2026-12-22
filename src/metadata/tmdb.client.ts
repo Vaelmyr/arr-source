@@ -109,19 +109,39 @@ export class TmdbClient {
         );
     }
 
+    /**
+     * Get the number of episodes of each season of a TV show, in order,
+     * without the specials.
+     */
+    public async getSeasonEpisodeCounts(
+        tmdbId: number,
+    ): Promise<Array<{ season: number; episodes: number }>> {
+        return ((await this.getTvDetails(tmdbId)).seasons ?? [])
+            .filter((season) => season.season_number > 0)
+            .toSorted((a, b) => a.season_number - b.season_number)
+            .map((season) => ({
+                season: season.season_number,
+                episodes: season.episode_count,
+            }));
+    }
+
     private async getTvTitles(tmdbId: number): Promise<string[]> {
-        const details = await this.cached(`tv:${tmdbId}`, () =>
-            this.get<TmdbTvDetailsDto>(`/tv/${tmdbId}`, {
-                language: this.language,
-                append_to_response: 'alternative_titles',
-            }),
-        );
+        const details = await this.getTvDetails(tmdbId);
 
         return [
             details.name,
             ...this.getCountryTitles(details.alternative_titles?.results),
             details.original_name,
         ];
+    }
+
+    private getTvDetails(tmdbId: number): Promise<TmdbTvDetailsDto> {
+        return this.cached(`tv:${tmdbId}`, () =>
+            this.get<TmdbTvDetailsDto>(`/tv/${tmdbId}`, {
+                language: this.language,
+                append_to_response: 'alternative_titles',
+            }),
+        );
     }
 
     private async getMovieTitles(tmdbId: number): Promise<string[]> {
