@@ -49,6 +49,12 @@ const EPISODES_PAGE_SIZE = 120;
 const MAX_MAPPING_CANDIDATES = 20;
 
 /**
+ * Further search results matching the request by title whose page is also
+ * loaded (`X Part 2` far down a franchise search): a long franchise has many.
+ */
+const MAX_TITLE_MAPPING_CANDIDATES = 5;
+
+/**
  * Titles of the anime lists searched for a TV show by ID, without TMDB:
  * the first season's ones find the others too.
  */
@@ -489,13 +495,13 @@ export class AnimeUnityProvider extends BaseProvider {
      * the TV show of the requested TVDB/TMDB ID or, searching by title,
      * of the anime matching the title (e.g. its first season).
      * The IDs of the anime are loaded from their page, for the first
-     * results and those matching the request by title (`X Part 2` far
-     * down a franchise search, read as season 2 by title alone).
-     * `undefined` when none is found.
+     * results and a few more matching the request by title, of the
+     * requested season (`X Part 2` far down a franchise search, read as
+     * season 2 by title alone). `undefined` when none is found.
      *
-     * Also the IDs of the mapped anime: the others, even of the TV show
-     * (e.g. a new season without its numbers in the lists yet), are
-     * matched by title.
+     * Also the IDs of all the mapped anime of the TV show, even those
+     * without usable seasons: they aren't matched by title, with wrong
+     * numbers. Those not in the lists yet (e.g. a new season) are.
      */
     private async getMappedSeasons(
         results: AnimeUnityAnimeDto[],
@@ -507,11 +513,22 @@ export class AnimeUnityProvider extends BaseProvider {
             return undefined;
         }
 
-        const toMap = results.filter(
-            (anime, index) =>
-                index < MAX_MAPPING_CANDIDATES ||
-                this.matchAnime(anime, request) !== undefined,
-        );
+        const titleMatches = results
+            .slice(MAX_MAPPING_CANDIDATES)
+            .filter((anime) => {
+                const match = this.matchAnime(anime, request);
+
+                return (
+                    match !== undefined &&
+                    (request.seasonNumber === undefined ||
+                        match.seasonNumber === request.seasonNumber)
+                );
+            })
+            .slice(0, MAX_TITLE_MAPPING_CANDIDATES);
+        const toMap = [
+            ...results.slice(0, MAX_MAPPING_CANDIDATES),
+            ...titleMatches,
+        ];
 
         const mapped = (
             await Promise.all(
@@ -552,7 +569,11 @@ export class AnimeUnityProvider extends BaseProvider {
         return seasons.length > 0
             ? {
                   seasons,
-                  animeIds: new Set(seasons.map(({ anime }) => anime.id)),
+                  animeIds: new Set(
+                      mapped
+                          .filter(({ mapping }) => isOfShow(mapping))
+                          .map(({ anime }) => anime.id),
+                  ),
               }
             : undefined;
     }
@@ -1262,9 +1283,13 @@ export class AnimeUnityProvider extends BaseProvider {
 
         // Numbered by the site: a half episode (`12.5`, a recap) has no
         // number Sonarr can parse, or is read as another episode.
-        if (!isMovie && !showEpisode && !/^\d+$/.test(episode.number.trim())) {
+        if (
+            !isMovie &&
+            !showEpisode &&
+            /^\d+\.\d+$/.test(String(episode.number ?? '').trim())
+        ) {
             this.logger.debug(
-                `Skipping episode ${episode.number} of ${match.anime.title}: not a whole number`,
+                `Skipping episode ${episode.number} of ${match.anime.title}: a half episode`,
             );
             return [];
         }

@@ -39,20 +39,20 @@ export class SearchService {
     ): Promise<NewznabSearchResponseDto> {
         // Without a query (`isBrowse`) the providers return their latest
         // releases: Sonarr's RSS sync and indexer test rely on it.
-        // A query read in more ways is searched in order, until one has
-        // results.
-        let releases: ProviderReleaseDto[] = [];
-
-        for (const request of this.toSearchRequests(query, episodeNumbering)) {
-            releases = await this.searchProviders(
-                query.cat,
-                await this.resolveMetadata(request),
-            );
-
-            if (releases.length > 0) {
-                break;
-            }
-        }
+        // A query read in more ways is searched in all of them at once, not
+        // one after the other (an indexer timeout): the results of the
+        // first one in order that has any are kept.
+        // The metadata is of the IDs, the same for every reading.
+        const request = await this.resolveMetadata(
+            this.toSearchRequest(query, episodeNumbering),
+        );
+        const searches = await Promise.all(
+            this.toSearchRequests(query, request).map((reading) =>
+                this.searchProviders(query.cat, reading),
+            ),
+        );
+        const releases: ProviderReleaseDto[] =
+            searches.find((found) => found.length > 0) ?? [];
 
         const items = this.mapper.mapArray(
             releases,
@@ -174,21 +174,24 @@ export class SearchService {
 
     /**
      * The search requests of a query, in the order to search them: an
-     * anime title ending in a number is first searched as a whole (`Mob
-     * Psycho 100`, a season search), then as an absolute episode
+     * anime title ending in a number is preferably a whole title (`Mob
+     * Psycho 100`, a season search), else an absolute episode
      * (`One Piece 1160`).
+     * With IDs it is either one, by the titles resolved from the IDs:
+     * searched as a whole, the IDs alone always return the latest episodes
+     * of the TV show. Without the titles (TMDB off or failing) it is an
+     * absolute episode, the usual search by IDs.
      */
     private toSearchRequests(
         query: NewznabSearchQueryDto,
-        episodeNumbering: EpisodeNumbering,
+        request: SearchRequestDto,
     ): SearchRequestDto[] {
-        const request = this.toSearchRequest(query, episodeNumbering);
         const seasonNumber = this.parseNumber(query.season);
         const episodeNumber = this.parseNumber(query.ep);
         // Sonarr searches the anime by absolute number with the anime
         // category alone: a title ending in a number (`Station 19`) is not.
         const absolute =
-            episodeNumbering === 'tvdb' &&
+            request.episodeNumbering === 'tvdb' &&
             request.type === SearchMediaType.TV &&
             this.isAnimeSearch(query.cat) &&
             seasonNumber === undefined &&
@@ -202,10 +205,39 @@ export class SearchService {
 
         const absoluteRequest = { ...request, ...absolute };
 
-        // By the IDs the query is the number alone, not a title.
+        const hasIds = Boolean(query.tvdbid || query.tmdbid || query.imdbid);
+
+        if (hasIds) {
+            return this.isShowTitle(query.q ?? '', request.titles ?? [])
+                ? [request]
+                : [absoluteRequest];
+        }
+
         return absolute.query === undefined
             ? [absoluteRequest]
             : [request, absoluteRequest];
+    }
+
+    /**
+     * Whether a query is a title of the TV show, whole or as its start
+     * (`86` of `86: Eighty Six`), not a title and an episode number.
+     */
+    private isShowTitle(query: string, titles: string[]): boolean {
+        const normalize = (value: string) =>
+            value
+                .normalize('NFD')
+                .replace(/\p{M}/gu, '')
+                .replace(/[^\p{L}\p{N}]+/gu, ' ')
+                .trim()
+                .toLowerCase();
+        const text = normalize(query);
+
+        return (
+            text.length > 0 &&
+            titles
+                .map(normalize)
+                .some((title) => title === text || title.startsWith(`${text} `))
+        );
     }
 
     private toSearchRequest(
