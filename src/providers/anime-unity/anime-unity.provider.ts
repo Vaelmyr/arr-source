@@ -803,6 +803,11 @@ export class AnimeUnityProvider extends BaseProvider {
                 this.cacheKey('downloads', episode.id),
                 this.cacheTtl.episode,
                 () => this.client.getEpisodeDownloads(episode.id),
+                // A new episode may be listed before its videos are ready.
+                (downloads) =>
+                    downloads.some(
+                        (download) => download.renditions.length > 0,
+                    ),
             );
 
             // The episodes have no date: they are published when found.
