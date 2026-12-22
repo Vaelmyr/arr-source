@@ -206,18 +206,16 @@ export class AnimeUnityProvider extends BaseProvider {
             ).values(),
         ];
 
-        const mappedReleases =
+        const mapped =
             request.type === SearchMediaType.MOVIE
                 ? undefined
                 : await this.searchMappedSeasons(results, request);
 
         const matches = results
             .filter((anime) => this.isOfType(anime, request.type))
-            // The TV shows already found through the mapping.
-            .filter(
-                (anime) =>
-                    mappedReleases === undefined || anime.type === 'movie',
-            )
+            // The anime already found through the mapping: the others are
+            // matched by title, e.g. a new season not in the lists yet.
+            .filter((anime) => !mapped?.animeIds.has(anime.id))
             .map((anime) => this.matchAnime(anime, request))
             .filter(
                 (match): match is AnimeUnityMediaMatch =>
@@ -232,7 +230,7 @@ export class AnimeUnityProvider extends BaseProvider {
         );
 
         return [
-            ...(mappedReleases ?? []),
+            ...(mapped?.releases ?? []),
             ...(
                 await Promise.all(
                     matches.map((match) => this.searchMedia(match, request)),
@@ -244,14 +242,16 @@ export class AnimeUnityProvider extends BaseProvider {
     /**
      * Get the releases of the TV show of the search request from the anime
      * mapped to its seasons and episodes (`Attack on Titan: The Final
-     * Season Part 2` episode 4 is `Attack on Titan` S04E20).
-     * `undefined` when the TV show has no usable mapping, to match the
-     * anime by title instead.
+     * Season Part 2` episode 4 is `Attack on Titan` S04E20), with the IDs
+     * of those anime. `undefined` when the TV show has no usable mapping,
+     * to match the anime by title instead.
      */
     private async searchMappedSeasons(
         results: AnimeUnityAnimeDto[],
         request: SearchRequestDto,
-    ): Promise<AnimeUnityReleaseDto[] | undefined> {
+    ): Promise<
+        { releases: AnimeUnityReleaseDto[]; animeIds: Set<number> } | undefined
+    > {
         const seasons = await this.getMappedSeasons(
             results.filter((anime) => anime.type !== 'movie'),
             request,
@@ -279,7 +279,7 @@ export class AnimeUnityProvider extends BaseProvider {
         }));
 
         this.logger.debug(
-            `Found ${matches.length} anime of TvdbId=${matches[0].media.tvdbId} on AnimeUnity for Season=${seasonNumber}, Episode=${episodeNumber}: ${matches.map((match) => match.anime.title).join(', ')}`,
+            `Found ${matches.length} anime of TvdbId=${matches[0].media.tvdbId}, TmdbId=${matches[0].media.tmdbId} on AnimeUnity for Season=${seasonNumber}, Episode=${episodeNumber}: ${matches.map((match) => match.anime.title).join(', ')}`,
         );
 
         // The episodes to search, with their numbers in the TV show.
@@ -361,7 +361,7 @@ export class AnimeUnityProvider extends BaseProvider {
             }
         }
 
-        return (
+        const releases = (
             await Promise.all(
                 episodes.map(({ match, episode, showEpisode }) =>
                     this.searchEpisode(
@@ -373,6 +373,11 @@ export class AnimeUnityProvider extends BaseProvider {
                 ),
             )
         ).flat();
+
+        return {
+            releases,
+            animeIds: new Set(matches.map((match) => match.anime.id)),
+        };
     }
 
     /**
@@ -400,50 +405,72 @@ export class AnimeUnityProvider extends BaseProvider {
                     );
 
                     return mapping
-                        ? this.toMappedSeason(anime, mapping)
+                        ? this.toMappedSeason(
+                              anime,
+                              mapping,
+                              request.episodeNumbering,
+                          )
                         : undefined;
                 }),
             )
         ).filter((match) => match !== undefined);
 
-        const tvdbIds = await this.getRequestedTvdbIds(candidates, request);
-        const seasons = candidates.filter((match) =>
-            tvdbIds.has(match.media.tvdbId!),
-        );
+        const show = await this.getRequestedShow(candidates, request);
+        const seasons = candidates.filter((match) => {
+            const { tvdbId, tmdbTvId } = match.mapping!;
+
+            // Numbered as on TMDB, by its TMDB show when known: a TVDB show
+            // can be split in more TMDB ones, numbered on their own.
+            if (
+                request.episodeNumbering === 'tmdb' &&
+                tmdbTvId !== undefined &&
+                show.tmdbIds.size > 0
+            ) {
+                return show.tmdbIds.has(tmdbTvId);
+            }
+
+            return tvdbId !== undefined && show.tvdbIds.has(tvdbId);
+        });
 
         return seasons.length > 0 ? seasons : undefined;
     }
 
     /**
-     * Get the TVDB IDs of the requested TV show: the requested one, the one
-     * of the requested TMDB ID, or those of the anime matching the title.
+     * Get the TVDB and TMDB IDs of the requested TV show: the requested
+     * ones (the TVDB ones of the requested TMDB ID, when missing), or those
+     * of the anime matching the title.
      */
-    private async getRequestedTvdbIds(
+    private async getRequestedShow(
         candidates: AnimeUnityMediaMatch[],
         request: SearchRequestDto,
-    ): Promise<Set<number>> {
-        if (request.tvdbId !== undefined) {
-            return new Set([request.tvdbId]);
+    ): Promise<{ tvdbIds: Set<number>; tmdbIds: Set<number> }> {
+        const titleMatches = candidates
+            .filter((match) => this.matchAnime(match.anime, request))
+            .map((match) => match.mapping!);
+
+        let tvdbIds =
+            request.tvdbId !== undefined
+                ? [request.tvdbId]
+                : request.tmdbId !== undefined
+                  ? await this.animeMapping.getTvdbIdsByTmdbTvId(request.tmdbId)
+                  : [];
+
+        if (tvdbIds.length === 0) {
+            tvdbIds = titleMatches
+                .map((mapping) => mapping.tvdbId)
+                .filter((id) => id !== undefined);
         }
 
-        if (request.tmdbId !== undefined) {
-            const tvdbIds = await this.animeMapping.getTvdbIdsByTmdbTvId(
-                request.tmdbId,
-            );
+        const tmdbIds =
+            request.tmdbId !== undefined
+                ? [request.tmdbId]
+                : request.tvdbId !== undefined
+                  ? []
+                  : titleMatches
+                        .map((mapping) => mapping.tmdbTvId)
+                        .filter((id) => id !== undefined);
 
-            if (tvdbIds.length > 0) {
-                return new Set(tvdbIds);
-            }
-        }
-
-        return new Set(
-            candidates
-                .filter(
-                    (match) =>
-                        this.matchAnime(match.anime, request) !== undefined,
-                )
-                .map((match) => match.media.tvdbId!),
-        );
+        return { tvdbIds: new Set(tvdbIds), tmdbIds: new Set(tmdbIds) };
     }
 
     /**
@@ -477,14 +504,21 @@ export class AnimeUnityProvider extends BaseProvider {
 
     /**
      * An anime as a mapped TV show season, if its season is known or its
-     * episodes are in absolute numbering (e.g. One Piece).
+     * episodes are in absolute numbering (e.g. One Piece), and its TV show
+     * is known on the database of the numbering (or, for TMDB, on TVDB).
      */
     private toMappedSeason(
         anime: AnimeUnityAnimeDto,
         mapping: AnimeMappingDto,
+        numbering: EpisodeNumbering,
     ): AnimeUnityMediaMatch | undefined {
+        const showId =
+            numbering === 'tmdb'
+                ? (mapping.tmdbTvId ?? mapping.tvdbId)
+                : mapping.tvdbId;
+
         if (
-            mapping.tvdbId === undefined ||
+            showId === undefined ||
             (mapping.season === undefined &&
                 !mapping.absoluteNumbering &&
                 mapping.episodeRanges.length === 0)
@@ -498,6 +532,7 @@ export class AnimeUnityProvider extends BaseProvider {
             media: {
                 ...this.toMedia(anime, [anime.title]),
                 tvdbId: mapping.tvdbId,
+                tmdbId: mapping.tmdbTvId,
             },
         };
     }
@@ -739,6 +774,10 @@ export class AnimeUnityProvider extends BaseProvider {
      * Get the episodes of an anime in the given range of positions
      * (1-based), from the pages that contain it, sorted by number.
      * More episodes than the range may be returned.
+     *
+     * The range can also be of episode numbers, which drift from the
+     * positions (`.5` episodes, numbering not from 1): the previous or the
+     * next pages are loaded too, until the episodes cover the range.
      */
     private async getEpisodes(
         anime: AnimeUnityAnimeDto,
@@ -759,20 +798,55 @@ export class AnimeUnityProvider extends BaseProvider {
             pageStarts.push(start);
         }
 
-        try {
-            const pages = await Promise.all(
-                pageStarts.map((start) =>
-                    this.cache.get(
-                        this.cacheKey('episodes', anime.id, start),
-                        this.cacheTtl.season,
-                        () => this.client.getEpisodes(anime.id, start),
-                    ),
-                ),
+        const getPage = (start: number) =>
+            this.cache.get(
+                this.cacheKey('episodes', anime.id, start),
+                this.cacheTtl.season,
+                () => this.client.getEpisodes(anime.id, start),
             );
 
-            return pages
-                .flatMap((page) => page.episodes ?? [])
-                .toSorted((a, b) => a.seq_number_start - b.seq_number_start);
+        try {
+            const pages = await Promise.all(pageStarts.map(getPage));
+            let episodes = pages.flatMap((page) => page.episodes ?? []);
+
+            let first = pageStarts[0];
+            let last = pageStarts.at(-1)!;
+            const total = pages[0]?.total ?? 0;
+
+            for (;;) {
+                const numbers = episodes.flatMap((episode) => [
+                    episode.seq_number_start,
+                    episode.seq_number_end,
+                ]);
+
+                if (
+                    numbers.length > 0 &&
+                    Math.max(...numbers) < to &&
+                    last + EPISODES_PAGE_SIZE <= total
+                ) {
+                    last += EPISODES_PAGE_SIZE;
+                    episodes = [
+                        ...episodes,
+                        ...((await getPage(last)).episodes ?? []),
+                    ];
+                } else if (
+                    numbers.length > 0 &&
+                    Math.min(...numbers) > from &&
+                    first > 1
+                ) {
+                    first -= EPISODES_PAGE_SIZE;
+                    episodes = [
+                        ...((await getPage(first)).episodes ?? []),
+                        ...episodes,
+                    ];
+                } else {
+                    break;
+                }
+            }
+
+            return episodes.toSorted(
+                (a, b) => a.seq_number_start - b.seq_number_start,
+            );
         } catch (error) {
             this.logger.warn(
                 `Could not fetch the episodes ${from}-${to} of ${anime.title}: ${String(error)}`,
@@ -820,10 +894,15 @@ export class AnimeUnityProvider extends BaseProvider {
                 this.cacheKey('downloads', episode.id),
                 this.cacheTtl.episode,
                 () => this.client.getEpisodeDownloads(episode.id),
-                // A new episode may be listed before its videos are ready.
+                // A new episode may be listed before its videos are ready,
+                // in some languages only (e.g. the Italian dub later).
                 (downloads) =>
-                    downloads.some(
+                    downloads.length > 0 &&
+                    downloads.every(
                         (download) => download.renditions.length > 0,
+                    ) &&
+                    videos.every((video) =>
+                        downloads.some((download) => download.id === video.id),
                     ),
             );
 
@@ -848,6 +927,7 @@ export class AnimeUnityProvider extends BaseProvider {
                     mediaTitle: match.media.canonicalTitle,
                     year: match.media.year,
                     tvdbId: match.media.tvdbId,
+                    tmdbId: match.media.tmdbId,
 
                     seasonNumber: isMovie
                         ? undefined
@@ -991,13 +1071,18 @@ export class AnimeUnityProvider extends BaseProvider {
         }
 
         const mapping = await this.getMapping(anime, numbering);
-        const mapped = mapping && this.toMappedSeason(anime, mapping);
+        const mapped =
+            mapping && this.toMappedSeason(anime, mapping, numbering);
 
         return mapped
             ? {
                   anime,
                   mapping,
-                  media: { ...season.media, tvdbId: mapped.media.tvdbId },
+                  media: {
+                      ...season.media,
+                      tvdbId: mapped.media.tvdbId,
+                      tmdbId: mapped.media.tmdbId,
+                  },
               }
             : season;
     }

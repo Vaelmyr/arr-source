@@ -56,7 +56,10 @@ export class AnimeUnityMapper extends AutomapperProfile {
                     (d) => d.tvdbId,
                     mapFrom((s) => s.tvdbId),
                 ),
-                forMember((d) => d.tmdbId, fromValue(undefined)),
+                forMember(
+                    (d) => d.tmdbId,
+                    mapFrom((s) => s.tmdbId),
+                ),
                 forMember((d) => d.imdbId, fromValue(undefined)),
                 forMember(
                     (d) => d.seasonNumber,

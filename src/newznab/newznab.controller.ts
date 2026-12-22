@@ -41,9 +41,12 @@ export class NewznabController {
         | NewznabSearchResponseDto
         | NewznabGetResponseDto
     > {
-        query = omit(query, ['apikey']) as NewznabApiQuery;
+        const numbering: unknown = query.numbering;
+        query = omit(query, ['apikey', 'numbering']) as NewznabApiQuery;
 
-        this.logger.debug(`Received API request: ${JSON.stringify(query)}`);
+        this.logger.debug(
+            `Received API request: ${JSON.stringify(query)}, Numbering=${String(numbering)}, User-Agent=${userAgent}`,
+        );
 
         switch (query.t) {
             case NewznabApiType.CAPS:
@@ -53,7 +56,7 @@ export class NewznabController {
             case NewznabApiType.MOVIE:
                 return this.newznabService.search(
                     query,
-                    this.getEpisodeNumbering(userAgent),
+                    this.getEpisodeNumbering(numbering, userAgent),
                 );
             case NewznabApiType.GET:
                 return this.newznabService.get(query);
@@ -61,13 +64,24 @@ export class NewznabController {
     }
 
     /**
-     * How the client numbers the seasons and episodes of the anime: Sonarr
-     * as on TVDB, the others (HolyArrs) as on TMDB. Sonarr sends
-     * `Sonarr/<version> (<os>)` as User-Agent.
+     * How the client numbers the seasons and episodes of the anime: as the
+     * `numbering` parameter says (`tvdb` or `tmdb`, e.g. in the additional
+     * parameters of the indexer), or else from the User-Agent: Sonarr
+     * (`Sonarr/<version> (<os>)`) as on TVDB, and Prowlarr too, which
+     * forwards the searches of Sonarr with its own; the others (HolyArrs)
+     * as on TMDB.
      */
     private getEpisodeNumbering(
+        numbering: unknown,
         userAgent: string | undefined,
     ): EpisodeNumbering {
-        return userAgent?.startsWith('Sonarr/') ? 'tvdb' : 'tmdb';
+        if (numbering === 'tvdb' || numbering === 'tmdb') {
+            return numbering;
+        }
+
+        return userAgent?.startsWith('Sonarr/') ||
+            userAgent?.startsWith('Prowlarr/')
+            ? 'tvdb'
+            : 'tmdb';
     }
 }

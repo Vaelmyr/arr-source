@@ -124,11 +124,13 @@ export class AnimeMappingService {
         }
 
         const { numberings, ...ids } = entry;
-        const other: EpisodeNumbering = numbering === 'tmdb' ? 'tvdb' : 'tmdb';
+        const other = numberings[numbering === 'tmdb' ? 'tvdb' : 'tmdb'];
         const mapping: AnimeMappingDto = {
             ...ids,
             ...(numberings[numbering] ??
-                numberings[other] ?? {
+                // The seasons of the other database, which usually match:
+                // not its absolute numbering, whose seasons don't.
+                (other?.absoluteNumbering ? undefined : other) ?? {
                     numberedBy: numbering,
                     episodeOffset: 0,
                     absoluteNumbering: false,
@@ -137,7 +139,7 @@ export class AnimeMappingService {
                 }),
         };
 
-        return mapping.absoluteNumbering && mapping.numberedBy === 'tmdb'
+        return mapping.absoluteNumbering && numbering === 'tmdb'
             ? this.withTmdbSeasons(mapping)
             : mapping;
     }
@@ -146,7 +148,10 @@ export class AnimeMappingService {
      * Take the seasons of an anime in absolute numbering from TMDB, when
      * enabled: the list lags behind the airing, without the latest season.
      * The episodes are counted across the seasons (One Piece season 16 is
-     * 643-692), and the last season takes all the episodes after its start.
+     * 643-692), and the last season takes all the episodes after its start:
+     * the announced seasons, still without episodes, are left out.
+     * The ranges are of AniDB numbers, as in the list: the absolute ones
+     * minus the episode offset of the anime.
      */
     private async withTmdbSeasons(
         mapping: AnimeMappingDto,
@@ -156,9 +161,9 @@ export class AnimeMappingService {
         }
 
         try {
-            const seasons = await this.tmdb.getSeasonEpisodeCounts(
-                mapping.tmdbTvId,
-            );
+            const seasons = (
+                await this.tmdb.getSeasonEpisodeCounts(mapping.tmdbTvId)
+            ).filter(({ episodes }) => episodes > 0);
             const episodeRanges: AnimeEpisodeRangeDto[] = [];
             let start = 1;
 
@@ -167,10 +172,10 @@ export class AnimeMappingService {
 
                 episodeRanges.push({
                     season,
-                    start,
+                    start: start - mapping.episodeOffset,
                     end: isLast
                         ? Number.MAX_SAFE_INTEGER
-                        : start + episodes - 1,
+                        : start + episodes - 1 - mapping.episodeOffset,
                     offset: 0,
                 });
                 start += episodes;
@@ -213,15 +218,19 @@ export class AnimeMappingService {
 
     private async loadIndex(): Promise<AnimeMappingIndex | undefined> {
         try {
-            // Persisted, so that a restart doesn't download the lists again.
-            const mappings = await this.cache.get(
-                'anime-mapping:list:v6',
+            // Persisted, so that a restart doesn't download the lists again:
+            // they expire `ttlSeconds` after the download, not after the load.
+            const { downloadedAt, mappings } = await this.cache.get(
+                'anime-mapping:list:v7',
                 this.ttlSeconds,
-                () => this.downloadMappings(),
+                async () => ({
+                    downloadedAt: Date.now(),
+                    mappings: await this.downloadMappings(),
+                }),
             );
 
             this.index = this.buildIndex(mappings);
-            this.expiresAt = Date.now() + this.ttlSeconds * 1000;
+            this.expiresAt = downloadedAt + this.ttlSeconds * 1000;
 
             this.logger.log(`Loaded ${mappings.length} anime mappings`);
         } catch (error) {
@@ -505,8 +514,9 @@ export function toShowEpisode(
     if (range) {
         return {
             season: range.season,
+            // The absolute number: of the TV show, not of the season.
             episode: mapping.absoluteNumbering
-                ? episode
+                ? episode + mapping.episodeOffset
                 : episode + range.offset,
         };
     }
@@ -531,7 +541,7 @@ export function fromShowEpisode(
     showEpisode: ShowEpisodeDto,
 ): number | undefined {
     if (mapping.absoluteNumbering) {
-        const episode = showEpisode.episode;
+        const episode = showEpisode.episode - mapping.episodeOffset;
         const mapped = toShowEpisode(mapping, episode);
 
         // The lists lag behind the airing: trust the episodes past them.

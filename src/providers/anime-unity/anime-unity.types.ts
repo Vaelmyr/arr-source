@@ -114,8 +114,9 @@ export class AnimeUnityReleaseDto {
 
     /** Only for movies. */
     year?: number;
-    /** Only for TV shows mapped to TVDB. */
+    /** Only for TV shows mapped to TVDB/TMDB. */
     tvdbId?: number;
+    tmdbId?: number;
 
     seasonNumber?: number;
     episodeNumber?: string;
