@@ -179,16 +179,8 @@ export class StreamingCommunityProvider extends BaseProvider {
             ).values(),
         ];
 
-        let media = this.mapper.mapArray(
-            results,
-            StreamingCommunityMediaDto,
-            ProviderMediaDto,
-        );
-
-        // Search results have no IDs and only the localized name, while
-        // Sonarr/Radarr search by the original one: to match by ID, or by
-        // name when no result matches, load the title page of the first
-        // candidates of the requested type (of any type in a generic search).
+        // Only the media of the requested type (of any type in a generic
+        // search): a movie with the title of the show isn't a match.
         const type =
             request.type === undefined
                 ? undefined
@@ -196,14 +188,20 @@ export class StreamingCommunityProvider extends BaseProvider {
                   ? 'movie'
                   : 'tv';
 
+        let media = this.mapper
+            .mapArray(results, StreamingCommunityMediaDto, ProviderMediaDto)
+            .filter((item) => type === undefined || item.type === type);
+
+        // Search results have no IDs and only the localized name, while
+        // Sonarr/Radarr search by the original one: to match by ID, or by
+        // name when no result matches, load the title page of the first
+        // candidates.
         if (
             this.hasIds(request) ||
             !media.some((item) => this.matches(item, request))
         ) {
             media = await this.withTitleDetails(
-                media
-                    .filter((item) => type === undefined || item.type === type)
-                    .slice(0, MAX_TITLE_PAGE_CANDIDATES),
+                media.slice(0, MAX_TITLE_PAGE_CANDIDATES),
             );
         }
 
