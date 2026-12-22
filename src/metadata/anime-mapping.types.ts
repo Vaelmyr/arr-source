@@ -17,11 +17,12 @@ export class AnimeIdListEntryDto {
 }
 
 /**
- * Episodes of an AniDB anime mapped to a TVDB season, from `start` to `end`
- * (AniDB episode numbers): the TVDB episode is the AniDB one plus `offset`.
+ * Episodes of an AniDB anime mapped to a season of the TV show, from
+ * `start` to `end` (AniDB episode numbers): the episode of the TV show is
+ * the AniDB one plus `offset`.
  */
 export class AnimeEpisodeRangeDto {
-    tvdbSeason: number;
+    season: number;
     start: number;
     end: number;
     offset: number;
@@ -29,29 +30,38 @@ export class AnimeEpisodeRangeDto {
 
 /**
  * Where an anime (an AniDB entry: usually one season, or a part of one)
- * is in the TVDB TV show it belongs to.
+ * is in the TV show it belongs to. The seasons and episodes are numbered
+ * as on TMDB, as HolyArrs numbers them, or as on TVDB for the anime that
+ * the list maps to TVDB only.
  */
 export class AnimeMappingDto {
     anilistId: number;
     anidbId: number;
 
     tvdbId?: number;
+    tmdbTvId?: number;
+
     /**
-     * The TVDB season of the episodes without an explicit range:
+     * The season of the episodes without an explicit range:
      * missing when the anime is in absolute numbering or unknown.
      */
-    tvdbSeason?: number;
-    /** Added to the AniDB episode number to get the TVDB one. */
-    tvdbEpisodeOffset: number;
+    season?: number;
+    /** Added to the AniDB episode number to get the one of the TV show. */
+    episodeOffset: number;
+    /**
+     * Numbered without seasons (e.g. One Piece): the episode keeps the
+     * absolute number, in the season of its range (as HolyArrs numbers
+     * them, e.g. S16E657).
+     */
+    absoluteNumbering: boolean;
     /** Episodes mapped explicitly, before the default season. */
     episodeRanges: AnimeEpisodeRangeDto[];
-    /** Episodes that are not on TVDB (recaps and the like). */
+    /** Episodes that are not in the TV show (recaps and the like). */
     excludedEpisodes: number[];
-
-    tmdbTvId?: number;
 }
 
-export class TvdbEpisodeDto {
+/** A season and episode of a TV show. */
+export class ShowEpisodeDto {
     season: number;
     episode: number;
 }

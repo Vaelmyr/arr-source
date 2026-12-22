@@ -8,13 +8,51 @@ import {
     AnimeEpisodeRangeDto,
     AnimeIdListEntryDto,
     AnimeMappingDto,
-    TvdbEpisodeDto,
+    ShowEpisodeDto,
 } from './anime-mapping.types.js';
 
 /** Wait before downloading the lists again after a failure. */
 const RETRY_AFTER_FAILURE_MS = 10 * 60 * 1000;
 
 const DOWNLOAD_TIMEOUT_MS = 60_000;
+
+/** How the episodes of an anime are numbered in its TV show. */
+type AnimeNumbering = Pick<
+    AnimeMappingDto,
+    | 'season'
+    | 'episodeOffset'
+    | 'absoluteNumbering'
+    | 'episodeRanges'
+    | 'excludedEpisodes'
+>;
+
+/** A `<mapping>` of an anime in the episode list. */
+interface MappingElement {
+    attr: (name: string) => string | undefined;
+    text: string;
+}
+
+/** The attributes of a database in the episode list. */
+interface NumberingAttributes {
+    /** Of `<anime>`: the default season, or `a` (absolute). */
+    defaultSeason: string;
+    /** Of `<anime>`. */
+    episodeOffset: string;
+    /** Of `<mapping>`. */
+    season: string;
+}
+
+const TMDB_ATTRIBUTES: NumberingAttributes = {
+    defaultSeason: 'tmdbseason',
+    episodeOffset: 'tmdboffset',
+    season: 'tmdbseason',
+};
+
+const TVDB_ATTRIBUTES: NumberingAttributes = {
+    defaultSeason: 'defaulttvdbseason',
+    episodeOffset: 'episodeoffset',
+    season: 'tvdbseason',
+};
 
 interface AnimeMappingIndex {
     byAnilistId: Map<number, AnimeMappingDto>;
@@ -24,7 +62,7 @@ interface AnimeMappingIndex {
 
 /**
  * Maps the anime of the anime databases (AniList, AniDB) to the TVDB/TMDB
- * TV shows that Sonarr knows, with their season and episode numbers:
+ * TV shows, with their season and episode numbers (as HolyArrs numbers them):
  * the anime sites list each season (or part of one) as a separate anime,
  * with the episodes numbered from 1.
  *
@@ -109,7 +147,7 @@ export class AnimeMappingService {
         try {
             // Persisted, so that a restart doesn't download the lists again.
             const mappings = await this.cache.get(
-                'anime-mapping:list:v2',
+                'anime-mapping:list:v4',
                 this.ttlSeconds,
                 () => this.downloadMappings(),
             );
@@ -178,15 +216,16 @@ export class AnimeMappingService {
                 anidbId: entry.anidb_id,
 
                 tvdbId: episodeMapping?.tvdbId ?? entry.tvdb_id,
-                // The ID list knows the season of fewer anime, without offsets.
-                tvdbSeason: episodeMapping
-                    ? episodeMapping.tvdbSeason
-                    : entry.season?.tvdb,
-                tvdbEpisodeOffset: episodeMapping?.tvdbEpisodeOffset ?? 0,
-                episodeRanges: episodeMapping?.episodeRanges ?? [],
-                excludedEpisodes: episodeMapping?.excludedEpisodes ?? [],
+                tmdbTvId: episodeMapping?.tmdbTvId ?? entry.themoviedb_id?.tv,
 
-                tmdbTvId: entry.themoviedb_id?.tv,
+                ...(episodeMapping?.numbering ?? {
+                    // The ID list knows the season of fewer anime, without offsets.
+                    season: entry.season?.tmdb ?? entry.season?.tvdb,
+                    episodeOffset: 0,
+                    absoluteNumbering: false,
+                    episodeRanges: [],
+                    excludedEpisodes: [],
+                }),
             });
         }
 
@@ -210,32 +249,22 @@ export class AnimeMappingService {
     }
 
     /**
-     * Parse the AniDB -> TVDB list (`anime-list-master.xml`), by AniDB ID.
+     * Parse the AniDB -> TVDB/TMDB list (`anime-list-master.xml`), by AniDB
+     * ID. The TMDB numbering is kept, as HolyArrs numbers the episodes, or
+     * the TVDB one for the anime without it: never a mix of the two.
      */
-    private parseEpisodeMappings(
-        xml: string,
-    ): Map<
+    private parseEpisodeMappings(xml: string): Map<
         number,
-        Pick<
-            AnimeMappingDto,
-            | 'tvdbId'
-            | 'tvdbSeason'
-            | 'tvdbEpisodeOffset'
-            | 'episodeRanges'
-            | 'excludedEpisodes'
-        >
+        {
+            tvdbId?: number;
+            tmdbTvId?: number;
+            numbering?: AnimeNumbering;
+        }
     > {
         const $ = cheerio.load(xml, { xml: true });
         const mappings = new Map<
             number,
-            Pick<
-                AnimeMappingDto,
-                | 'tvdbId'
-                | 'tvdbSeason'
-                | 'tvdbEpisodeOffset'
-                | 'episodeRanges'
-                | 'excludedEpisodes'
-            >
+            { tvdbId?: number; tmdbTvId?: number; numbering?: AnimeNumbering }
         >();
 
         $('anime').each((_, element) => {
@@ -246,63 +275,108 @@ export class AnimeMappingService {
                 return;
             }
 
-            // The single episodes go first: they override the ranges.
-            const singleEpisodes: AnimeEpisodeRangeDto[] = [];
-            const episodeRanges: AnimeEpisodeRangeDto[] = [];
-            const excludedEpisodes: number[] = [];
-
             // Only the regular episodes (AniDB season 1), not the specials.
-            anime.find('mapping[anidbseason="1"]').each((_, mappingElement) => {
-                const mapping = $(mappingElement);
-                const tvdbSeason = this.parseInteger(
-                    mapping.attr('tvdbseason'),
-                );
+            const mappingElements = anime
+                .find('mapping[anidbseason="1"]')
+                .toArray()
+                .map((mappingElement): MappingElement => {
+                    const mapping = $(mappingElement);
 
-                if (tvdbSeason === undefined) {
-                    return;
-                }
+                    return {
+                        attr: (name) => mapping.attr(name),
+                        text: mapping.text(),
+                    };
+                });
 
-                const start = this.parseInteger(mapping.attr('start'));
-                const end = this.parseInteger(mapping.attr('end'));
-
-                if (start !== undefined && end !== undefined) {
-                    episodeRanges.push({
-                        tvdbSeason,
-                        start,
-                        end,
-                        offset: this.parseInteger(mapping.attr('offset')) ?? 0,
-                    });
-                }
-
-                // Single episodes, as `;anidb-tvdb;` (`-0`: not on TVDB).
-                for (const [, anidb, tvdb] of mapping
-                    .text()
-                    .matchAll(/;(\d+)-(\d+)/g)) {
-                    if (Number(tvdb) > 0) {
-                        singleEpisodes.push({
-                            tvdbSeason,
-                            start: Number(anidb),
-                            end: Number(anidb),
-                            offset: Number(tvdb) - Number(anidb),
-                        });
-                    } else {
-                        excludedEpisodes.push(Number(anidb));
-                    }
-                }
-            });
+            const animeAttr = (name: string) => anime.attr(name);
 
             mappings.set(anidbId, {
                 tvdbId: this.parseInteger(anime.attr('tvdbid')),
-                // `a`: absolute numbering, without seasons.
-                tvdbSeason: this.parseInteger(anime.attr('defaulttvdbseason')),
-                tvdbEpisodeOffset:
-                    this.parseInteger(anime.attr('episodeoffset')) ?? 0,
-                episodeRanges: [...singleEpisodes, ...episodeRanges],
-                excludedEpisodes,
+                tmdbTvId: this.parseInteger(anime.attr('tmdbtv')),
+                numbering:
+                    this.parseNumbering(
+                        animeAttr,
+                        mappingElements,
+                        TMDB_ATTRIBUTES,
+                    ) ??
+                    this.parseNumbering(
+                        animeAttr,
+                        mappingElements,
+                        TVDB_ATTRIBUTES,
+                    ),
             });
         });
 
         return mappings;
+    }
+
+    /**
+     * Parse the numbering of an anime on a database, if the list has it.
+     */
+    private parseNumbering(
+        animeAttr: (name: string) => string | undefined,
+        mappingElements: MappingElement[],
+        attributes: NumberingAttributes,
+    ): AnimeNumbering | undefined {
+        const defaultSeason = animeAttr(attributes.defaultSeason)?.trim();
+
+        // The single episodes go first: they override the ranges.
+        const singleEpisodes: AnimeEpisodeRangeDto[] = [];
+        const episodeRanges: AnimeEpisodeRangeDto[] = [];
+        const excludedEpisodes: number[] = [];
+        let hasMappings = false;
+
+        for (const mapping of mappingElements) {
+            const season = this.parseInteger(mapping.attr(attributes.season));
+
+            if (season === undefined) {
+                continue;
+            }
+
+            hasMappings = true;
+
+            const start = this.parseInteger(mapping.attr('start'));
+            const end = this.parseInteger(mapping.attr('end'));
+
+            if (start !== undefined && end !== undefined) {
+                episodeRanges.push({
+                    season,
+                    start,
+                    end,
+                    offset: this.parseInteger(mapping.attr('offset')) ?? 0,
+                });
+            }
+
+            // Single episodes, as `;anidb-show;` (`-0`: not in the TV show).
+            for (const [, anidb, show] of mapping.text.matchAll(
+                /;(\d+)-(\d+)/g,
+            )) {
+                if (Number(show) > 0) {
+                    singleEpisodes.push({
+                        season,
+                        start: Number(anidb),
+                        end: Number(anidb),
+                        offset: Number(show) - Number(anidb),
+                    });
+                } else {
+                    excludedEpisodes.push(Number(anidb));
+                }
+            }
+        }
+
+        if (!defaultSeason && !hasMappings) {
+            return undefined;
+        }
+
+        return {
+            // `a`: absolute numbering, without seasons.
+            season: this.parseInteger(defaultSeason),
+            episodeOffset:
+                this.parseInteger(animeAttr(attributes.episodeOffset)) ?? 0,
+            absoluteNumbering: defaultSeason === 'a',
+            episodeRanges: [...singleEpisodes, ...episodeRanges],
+            excludedEpisodes,
+        };
     }
 
     private parseInteger(value: string | undefined): number | undefined {
@@ -315,13 +389,13 @@ export class AnimeMappingService {
 }
 
 /**
- * Get the TVDB season and episode of an episode of an anime (its number
- * on the anime databases, from 1), if mapped.
+ * Get the season and episode in the TV show of an episode of an anime
+ * (its number on the anime databases, from 1), if mapped.
  */
-export function toTvdbEpisode(
+export function toShowEpisode(
     mapping: AnimeMappingDto,
     episode: number,
-): TvdbEpisodeDto | undefined {
+): ShowEpisodeDto | undefined {
     if (mapping.excludedEpisodes.includes(episode)) {
         return undefined;
     }
@@ -331,33 +405,54 @@ export function toTvdbEpisode(
     );
 
     if (range) {
-        return { season: range.tvdbSeason, episode: episode + range.offset };
+        return {
+            season: range.season,
+            episode: mapping.absoluteNumbering
+                ? episode
+                : episode + range.offset,
+        };
     }
 
-    if (mapping.tvdbSeason === undefined) {
+    if (mapping.season === undefined) {
         return undefined;
     }
 
-    const tvdbEpisode = episode + mapping.tvdbEpisodeOffset;
+    const showEpisode = episode + mapping.episodeOffset;
 
-    return tvdbEpisode > 0
-        ? { season: mapping.tvdbSeason, episode: tvdbEpisode }
+    return showEpisode > 0
+        ? { season: mapping.season, episode: showEpisode }
         : undefined;
 }
 
 /**
  * Get the number of the episode of an anime (from 1) that is the given
- * TVDB episode, if the anime has it.
+ * episode of the TV show, if the anime has it.
  */
-export function fromTvdbEpisode(
+export function fromShowEpisode(
     mapping: AnimeMappingDto,
-    tvdbEpisode: TvdbEpisodeDto,
+    showEpisode: ShowEpisodeDto,
 ): number | undefined {
+    if (mapping.absoluteNumbering) {
+        const episode = showEpisode.episode;
+        const mapped = toShowEpisode(mapping, episode);
+
+        // The lists lag behind the airing: trust the episodes past them.
+        const isLatest = mapping.episodeRanges.every(
+            (range) => range.end < episode,
+        );
+
+        return episode >= 1 &&
+            (mapped?.season === showEpisode.season ||
+                (mapped === undefined && isLatest))
+            ? episode
+            : undefined;
+    }
+
     const candidates = [
         ...mapping.episodeRanges
-            .filter((range) => range.tvdbSeason === tvdbEpisode.season)
-            .map((range) => tvdbEpisode.episode - range.offset),
-        tvdbEpisode.episode - mapping.tvdbEpisodeOffset,
+            .filter((range) => range.season === showEpisode.season)
+            .map((range) => showEpisode.episode - range.offset),
+        showEpisode.episode - mapping.episodeOffset,
     ];
 
     // The explicit ranges win over the default season: check both ways.
@@ -366,24 +461,24 @@ export function fromTvdbEpisode(
             return false;
         }
 
-        const mapped = toTvdbEpisode(mapping, episode);
+        const mapped = toShowEpisode(mapping, episode);
 
         return (
-            mapped?.season === tvdbEpisode.season &&
-            mapped.episode === tvdbEpisode.episode
+            mapped?.season === showEpisode.season &&
+            mapped.episode === showEpisode.episode
         );
     });
 }
 
 /**
- * Check if an anime has episodes in the given TVDB season.
+ * Check if an anime has episodes in the given season of the TV show.
  */
-export function hasTvdbSeason(
+export function hasShowSeason(
     mapping: AnimeMappingDto,
-    tvdbSeason: number,
+    season: number,
 ): boolean {
     return (
-        mapping.tvdbSeason === tvdbSeason ||
-        mapping.episodeRanges.some((range) => range.tvdbSeason === tvdbSeason)
+        mapping.season === season ||
+        mapping.episodeRanges.some((range) => range.season === season)
     );
 }
