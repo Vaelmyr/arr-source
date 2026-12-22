@@ -197,7 +197,10 @@ export class EnvConfigDto {
     @Min(0)
     CACHE_TITLE_TTL_SECONDS: number = 86400;
 
-    /** Season pages (episode lists): new episodes show up at most this late. */
+    /**
+     * Season pages (episode lists) and the TMDB seasons of the TV shows:
+     * new episodes and seasons show up at most this late.
+     */
     @Type(() => Number)
     @IsInt()
     @Min(0)

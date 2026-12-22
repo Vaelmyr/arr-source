@@ -489,10 +489,13 @@ export class AnimeUnityProvider extends BaseProvider {
      * the TV show of the requested TVDB/TMDB ID or, searching by title,
      * of the anime matching the title (e.g. its first season).
      * The IDs of the anime are loaded from their page, for the first
-     * results only. `undefined` when none is found.
+     * results and those matching the request by title (`X Part 2` far
+     * down a franchise search, read as season 2 by title alone).
+     * `undefined` when none is found.
      *
-     * Also the IDs of all the anime of the TV show, even those without
-     * usable seasons: they aren't matched by title, with wrong numbers.
+     * Also the IDs of the mapped anime: the others, even of the TV show
+     * (e.g. a new season without its numbers in the lists yet), are
+     * matched by title.
      */
     private async getMappedSeasons(
         results: AnimeUnityAnimeDto[],
@@ -504,9 +507,15 @@ export class AnimeUnityProvider extends BaseProvider {
             return undefined;
         }
 
+        const toMap = results.filter(
+            (anime, index) =>
+                index < MAX_MAPPING_CANDIDATES ||
+                this.matchAnime(anime, request) !== undefined,
+        );
+
         const mapped = (
             await Promise.all(
-                results.slice(0, MAX_MAPPING_CANDIDATES).map(async (anime) => {
+                toMap.map(async (anime) => {
                     const mapping = await this.getMapping(
                         anime,
                         request.episodeNumbering,
@@ -543,11 +552,7 @@ export class AnimeUnityProvider extends BaseProvider {
         return seasons.length > 0
             ? {
                   seasons,
-                  animeIds: new Set(
-                      mapped
-                          .filter(({ mapping }) => isOfShow(mapping))
-                          .map(({ anime }) => anime.id),
-                  ),
+                  animeIds: new Set(seasons.map(({ anime }) => anime.id)),
               }
             : undefined;
     }
@@ -1255,6 +1260,15 @@ export class AnimeUnityProvider extends BaseProvider {
     ): Promise<AnimeUnityReleaseDto[]> {
         const isMovie = match.media.type === 'movie';
 
+        // Numbered by the site: a half episode (`12.5`, a recap) has no
+        // number Sonarr can parse, or is read as another episode.
+        if (!isMovie && !showEpisode && !/^\d+$/.test(episode.number.trim())) {
+            this.logger.debug(
+                `Skipping episode ${episode.number} of ${match.anime.title}: not a whole number`,
+            );
+            return [];
+        }
+
         try {
             const downloads = await this.cache.get(
                 this.cacheKey('downloads', episode.id),
@@ -1262,14 +1276,15 @@ export class AnimeUnityProvider extends BaseProvider {
                 () => this.client.getEpisodeDownloads(episode.id),
                 // A new episode may be listed before its videos are ready,
                 // in some languages only (e.g. the Italian dub later): the
-                // cached downloads without a requested video are reloaded.
+                // cached downloads without a requested video, or its
+                // renditions, are reloaded: the other videos don't matter.
                 (downloads) =>
                     downloads.length > 0 &&
-                    downloads.every(
-                        (download) => download.renditions.length > 0,
-                    ) &&
-                    videos.every((video) =>
-                        downloads.some((download) => download.id === video.id),
+                    videos.every(
+                        (video) =>
+                            (downloads.find(
+                                (download) => download.id === video.id,
+                            )?.renditions.length ?? 0) > 0,
                     ),
             );
 

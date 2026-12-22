@@ -39,14 +39,55 @@ export class SearchService {
     ): Promise<NewznabSearchResponseDto> {
         // Without a query (`isBrowse`) the providers return their latest
         // releases: Sonarr's RSS sync and indexer test rely on it.
-        const searchRequest = await this.resolveMetadata(
-            this.toSearchRequest(query, episodeNumbering),
+        // A query read in more ways is searched in order, until one has
+        // results.
+        let releases: ProviderReleaseDto[] = [];
+
+        for (const request of this.toSearchRequests(query, episodeNumbering)) {
+            releases = await this.searchProviders(
+                query.cat,
+                await this.resolveMetadata(request),
+            );
+
+            if (releases.length > 0) {
+                break;
+            }
+        }
+
+        const items = this.mapper.mapArray(
+            releases,
+            ProviderReleaseDto,
+            NewznabSearchItemDto,
         );
 
+        // Only titles: the enclosure URL embeds the API key.
+        this.logger.debug(
+            `Mapped ${items.length} search result(s) to NewznabSearchItemDto:`,
+            items.map((item) => item.title),
+        );
+
+        //TODO: Implement correct `title` and `description` values for the NewznabSearchResponse based on the search query and results.
+        return {
+            title: 'Title',
+            description: 'Description',
+            offset: 0,
+            total: items.length ?? 0,
+            items,
+        };
+    }
+
+    /**
+     * Search the providers of the categories, with the errors logged:
+     * a failing provider doesn't fail the others.
+     */
+    private async searchProviders(
+        categories: NewznabSearchQueryDto['cat'],
+        searchRequest: SearchRequestDto,
+    ): Promise<ProviderReleaseDto[]> {
         const results = await Promise.allSettled(
             this.providers
                 .filter((provider) =>
-                    provider.supports(query.cat, searchRequest.type),
+                    provider.supports(categories, searchRequest.type),
                 )
                 .map((provider) => provider.search(searchRequest)),
         );
@@ -79,26 +120,7 @@ export class SearchService {
             );
         }
 
-        const items = this.mapper.mapArray(
-            fulfilledPromises,
-            ProviderReleaseDto,
-            NewznabSearchItemDto,
-        );
-
-        // Only titles: the enclosure URL embeds the API key.
-        this.logger.debug(
-            `Mapped ${items.length} search result(s) to NewznabSearchItemDto:`,
-            items.map((item) => item.title),
-        );
-
-        //TODO: Implement correct `title` and `description` values for the NewznabSearchResponse based on the search query and results.
-        return {
-            title: 'Title',
-            description: 'Description',
-            offset: 0,
-            total: items.length ?? 0,
-            items,
-        };
+        return fulfilledPromises;
     }
 
     /**
@@ -150,6 +172,42 @@ export class SearchService {
         }
     }
 
+    /**
+     * The search requests of a query, in the order to search them: an
+     * anime title ending in a number is first searched as a whole (`Mob
+     * Psycho 100`, a season search), then as an absolute episode
+     * (`One Piece 1160`).
+     */
+    private toSearchRequests(
+        query: NewznabSearchQueryDto,
+        episodeNumbering: EpisodeNumbering,
+    ): SearchRequestDto[] {
+        const request = this.toSearchRequest(query, episodeNumbering);
+        const seasonNumber = this.parseNumber(query.season);
+        const episodeNumber = this.parseNumber(query.ep);
+        // Sonarr searches the anime by absolute number with the anime
+        // category alone: a title ending in a number (`Station 19`) is not.
+        const absolute =
+            episodeNumbering === 'tvdb' &&
+            request.type === SearchMediaType.TV &&
+            this.isAnimeSearch(query.cat) &&
+            seasonNumber === undefined &&
+            episodeNumber === undefined
+                ? this.splitAbsoluteEpisode(query)
+                : undefined;
+
+        if (!absolute) {
+            return [request];
+        }
+
+        const absoluteRequest = { ...request, ...absolute };
+
+        // By the IDs the query is the number alone, not a title.
+        return absolute.query === undefined
+            ? [absoluteRequest]
+            : [request, absoluteRequest];
+    }
+
     private toSearchRequest(
         query: NewznabSearchQueryDto,
         episodeNumbering: EpisodeNumbering,
@@ -157,21 +215,11 @@ export class SearchService {
         const type = this.getMediaType(query);
         const seasonNumber = this.parseNumber(query.season);
         const episodeNumber = this.parseNumber(query.ep);
-        // Sonarr searches the anime by absolute number with the anime
-        // category alone: a title ending in a number (`Station 19`) is not.
-        const absolute =
-            episodeNumbering === 'tvdb' &&
-            type === SearchMediaType.TV &&
-            this.isAnimeSearch(query.cat) &&
-            seasonNumber === undefined &&
-            episodeNumber === undefined
-                ? this.splitAbsoluteEpisode(query)
-                : undefined;
 
         return {
             type,
 
-            ...(absolute ?? this.splitYear(type, query.q ?? query.title)),
+            ...this.splitYear(type, query.q ?? query.title),
 
             seasonNumber,
             episodeNumber,
@@ -298,7 +346,8 @@ export class SearchService {
 
         const match = /^(.*\S)\s+(\d{2,})$/.exec(text);
 
-        return match
+        // The episodes start from 1: `Gundam 00` is a title.
+        return match && Number(match[2]) > 0
             ? { query: match[1], absoluteEpisodeNumber: Number(match[2]) }
             : undefined;
     }

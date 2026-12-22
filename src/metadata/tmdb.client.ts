@@ -31,6 +31,9 @@ export class TmdbClient {
     /** How long the TMDB responses are cached, in seconds. */
     private readonly cacheTtl: number;
 
+    /** How long the seasons of a TV show are cached: new ones show up this late. */
+    private readonly seasonCacheTtl: number;
+
     constructor(
         private readonly http: HttpService,
         private readonly cache: CacheService,
@@ -42,6 +45,9 @@ export class TmdbClient {
         this.language = config.getOrThrow<string>('TMDB_LANGUAGE');
         this.country = this.language.split('-')[1];
         this.cacheTtl = config.getOrThrow<number>('CACHE_METADATA_TTL_SECONDS');
+        this.seasonCacheTtl = config.getOrThrow<number>(
+            'CACHE_SEASON_TTL_SECONDS',
+        );
     }
 
     public get isEnabled(): boolean {
@@ -111,12 +117,23 @@ export class TmdbClient {
 
     /**
      * Get the number of episodes of each season of a TV show, in order,
-     * without the specials.
+     * without the specials. Cached as the season pages of the sites, not as
+     * the titles: the last season takes the new episodes until TMDB opens
+     * the next one, so a new season has to show up soon.
      */
     public async getSeasonEpisodeCounts(
         tmdbId: number,
     ): Promise<Array<{ season: number; episodes: number }>> {
-        return ((await this.getTvDetails(tmdbId)).seasons ?? [])
+        const details = await this.cached(
+            `tv-seasons:${tmdbId}`,
+            () =>
+                this.get<TmdbTvDetailsDto>(`/tv/${tmdbId}`, {
+                    language: this.language,
+                }),
+            this.seasonCacheTtl,
+        );
+
+        return (details.seasons ?? [])
             .filter((season) => season.season_number > 0)
             .toSorted((a, b) => a.season_number - b.season_number)
             .map((season) => ({
@@ -193,11 +210,11 @@ export class TmdbClient {
         return data;
     }
 
-    private cached<T>(key: string, load: () => Promise<T>): Promise<T> {
-        return this.cache.get(
-            `tmdb:${this.language}:${key}`,
-            this.cacheTtl,
-            load,
-        );
+    private cached<T>(
+        key: string,
+        load: () => Promise<T>,
+        ttlSeconds = this.cacheTtl,
+    ): Promise<T> {
+        return this.cache.get(`tmdb:${this.language}:${key}`, ttlSeconds, load);
     }
 }

@@ -104,7 +104,7 @@ export class AnimeUnityLatestEpisodesResponseDto {
 export class AnimeUnityReleaseDto {
     type: 'movie' | 'episode';
 
-    /** `<animeId>:<episodeId>:<language>`. */
+    /** `<animeId>:<episodeId>:<videoId>:<language>`. */
     id: string;
     animeId: number;
     animeSlug: string;
