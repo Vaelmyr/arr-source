@@ -272,6 +272,10 @@ export class AnimeMappingService {
                     // When cached: the cache expires `ttlSeconds` after.
                     return { downloadedAt: Date.now(), mappings };
                 },
+                // Cached with a longer TTL (since lowered): downloaded again,
+                // otherwise it would be expired at every load.
+                ({ downloadedAt }) =>
+                    downloadedAt + this.ttlSeconds * 1000 > Date.now(),
             );
 
             this.index = this.buildIndex(mappings);

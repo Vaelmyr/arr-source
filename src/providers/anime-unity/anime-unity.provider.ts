@@ -1094,13 +1094,21 @@ export class AnimeUnityProvider extends BaseProvider {
         const mapping = await this.getMapping(anime, numbering);
         const mapped =
             mapping && this.toMappedSeason(anime, mapping, numbering);
+        // The sequel title only if the TV show has that season: `Kaiju
+        // No. 8` is the first season, not `Kaiju No.` season 8.
+        const titled =
+            season.seasonNumber !== 1 &&
+            mapping &&
+            !hasShowSeason(mapping, season.seasonNumber!)
+                ? this.getMediaCandidates(anime)[0]
+                : season;
 
         return mapped
             ? {
                   anime,
                   mapping,
                   media: {
-                      ...season.media,
+                      ...titled.media,
                       tvdbId: mapped.media.tvdbId,
                       tmdbId: mapped.media.tmdbId,
                   },
