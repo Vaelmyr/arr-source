@@ -2,6 +2,7 @@ import { HttpModule } from '@nestjs/axios';
 import { Module } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { TmdbClient } from './tmdb.client.js';
+import { AnimeMappingService } from './anime-mapping.service.js';
 
 @Module({
     imports: [
@@ -13,7 +14,7 @@ import { TmdbClient } from './tmdb.client.js';
             }),
         }),
     ],
-    providers: [TmdbClient],
-    exports: [TmdbClient],
+    providers: [TmdbClient, AnimeMappingService],
+    exports: [TmdbClient, AnimeMappingService],
 })
 export class MetadataModule {}

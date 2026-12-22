@@ -215,6 +215,15 @@ export class EnvConfigDto {
     @Min(0)
     CACHE_EPISODE_TTL_SECONDS: number = 21600;
 
+    /**
+     * The anime mapping lists (anime IDs, TVDB seasons and episodes),
+     * downloaded again when they expire.
+     */
+    @Type(() => Number)
+    @IsInt()
+    @Min(1)
+    CACHE_ANIME_MAPPING_TTL_SECONDS: number = 86400;
+
     /** TMDB responses (IDs and titles). */
     @Type(() => Number)
     @IsInt()
@@ -307,6 +316,22 @@ export class EnvConfigDto {
      */
     @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
     TMDB_URL: string = 'https://api.themoviedb.org/3';
+
+    /**
+     * List of the IDs of each anime on the anime and media databases
+     * (AniList, AniDB, TVDB, TMDB), from Fribb/anime-lists.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    ANIME_ID_MAPPING_URL: string =
+        'https://raw.githubusercontent.com/Fribb/anime-lists/master/anime-list-full.json';
+
+    /**
+     * List of the TVDB season and episodes of each AniDB anime,
+     * from Anime-Lists/anime-lists.
+     */
+    @IsUrl({ protocols: ['http', 'https'], require_protocol: true })
+    ANIME_EPISODE_MAPPING_URL: string =
+        'https://raw.githubusercontent.com/Anime-Lists/anime-lists/master/anime-list-master.xml';
 
     /**
      * Base URL of StreamingCommunity, whose domain changes from time to time.

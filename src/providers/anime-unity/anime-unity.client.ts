@@ -29,6 +29,22 @@ export class AnimeUnityClient extends InertiaClient {
     }
 
     /**
+     * Get the details of an anime from its page, including the IDs
+     * (`anilist_id`, `mal_id`), missing from the search results.
+     */
+    public async getAnime(
+        animeId: number,
+        animeSlug: string,
+    ): Promise<AnimeUnityAnimeDto> {
+        const props = await this.getPage<{ anime: AnimeUnityAnimeDto }>(
+            `/anime/${animeId}-${animeSlug}`,
+            { partial: { component: 'Anime', props: ['anime'] } },
+        );
+
+        return props.anime;
+    }
+
+    /**
      * Get a page of the episodes of an anime, from the episode `start`
      * (1-based) up to the end of its page (`tab_size` episodes per page).
      */

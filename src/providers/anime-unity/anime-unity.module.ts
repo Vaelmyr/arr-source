@@ -4,6 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { AnimeUnityClient } from './anime-unity.client.js';
 import { AnimeUnityMapper } from './anime-unity.mapper.js';
 import { AnimeUnityProvider } from './anime-unity.provider.js';
+import { MetadataModule } from '../../metadata/metadata.module.js';
 import { VixcloudModule } from '../../extractors/vixcloud/vixcloud.module.js';
 
 @Module({
@@ -16,6 +17,7 @@ import { VixcloudModule } from '../../extractors/vixcloud/vixcloud.module.js';
             }),
         }),
         VixcloudModule,
+        MetadataModule,
     ],
     providers: [AnimeUnityClient, AnimeUnityProvider, AnimeUnityMapper],
     exports: [AnimeUnityProvider],

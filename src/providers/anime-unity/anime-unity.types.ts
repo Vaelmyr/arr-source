@@ -23,6 +23,10 @@ export class AnimeUnityAnimeDto {
 
     /** The languages of the anime, with their episodes count. */
     variants?: AnimeUnityVariantDto[];
+
+    /** Only in the anime page. */
+    anilist_id?: number | null;
+    mal_id?: number | null;
 }
 
 export class AnimeUnityVariantDto {
@@ -110,6 +114,8 @@ export class AnimeUnityReleaseDto {
 
     /** Only for movies. */
     year?: number;
+    /** Only for TV shows mapped to TVDB. */
+    tvdbId?: number;
 
     seasonNumber?: number;
     episodeNumber?: string;
