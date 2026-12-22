@@ -11,6 +11,7 @@ import {
     AnimeMappingDto,
     AnimeMappingEntryDto,
     AnimeNumberingDto,
+    ReleaseEpisodeDto,
     ShowEpisodeDto,
 } from './anime-mapping.types.js';
 import type { EpisodeNumbering } from '../search/search.types.js';
@@ -207,7 +208,11 @@ export class AnimeMappingService {
         const ranges =
             mapping.episodeRanges.length > 0
                 ? mapping.episodeRanges
-                : (tvdb?.episodeRanges ?? []);
+                : // Only the TVDB seasons: its single episodes and specials
+                  // (e.g. recaps in season 0) are numbered as on TVDB.
+                  (tvdb?.episodeRanges ?? []).filter(
+                      (range) => !range.single && range.season > 0,
+                  );
 
         if (ranges.length === 0) {
             return mapping;
@@ -264,7 +269,7 @@ export class AnimeMappingService {
             // Persisted, so that a restart doesn't download the lists again:
             // they expire `ttlSeconds` after the download, not after the load.
             const { downloadedAt, mappings } = await this.cache.get(
-                'anime-mapping:list:v8',
+                'anime-mapping:list:v10',
                 this.ttlSeconds,
                 async () => {
                     const mappings = await this.downloadMappings();
@@ -491,11 +496,13 @@ export class AnimeMappingService {
             const start = this.parseInteger(mapping.attr('start'));
             const end = this.parseInteger(mapping.attr('end'));
 
-            if (start !== undefined && end !== undefined) {
+            if (start !== undefined) {
                 episodeRanges.push({
                     season,
                     start,
-                    end,
+                    // Without an end: all the episodes after the start
+                    // (the airing season, e.g. One Piece on TVDB).
+                    end: end ?? Number.MAX_SAFE_INTEGER,
                     offset: this.parseInteger(mapping.attr('offset')) ?? 0,
                 });
             }
@@ -540,6 +547,7 @@ export class AnimeMappingService {
             // On TVDB the ranges number the absolute anime by season.
             absoluteNumbering:
                 defaultSeason === 'a' && attributes.database === 'tmdb',
+            absoluteEpisodes: defaultSeason === 'a',
             episodeRanges: [...singleEpisodes, ...episodeRanges],
             excludedEpisodes,
         };
@@ -552,6 +560,46 @@ export class AnimeMappingService {
 
         return Number(value);
     }
+}
+
+/**
+ * Get the episode of the TV show of an episode of an anime for a release:
+ * as `toShowEpisode` or, for an anime in absolute numbering on TVDB
+ * without the season of the episode, its absolute number alone.
+ */
+export function toReleaseEpisode(
+    mapping: AnimeMappingDto,
+    episode: number,
+): ReleaseEpisodeDto | undefined {
+    const showEpisode = toShowEpisode(mapping, episode);
+
+    if (
+        showEpisode ||
+        mapping.numberedBy !== 'tvdb' ||
+        !mapping.absoluteEpisodes ||
+        mapping.excludedEpisodes.includes(episode)
+    ) {
+        return showEpisode;
+    }
+
+    return { episode: episode + mapping.episodeOffset };
+}
+
+/**
+ * Get the number of the episode of an anime (from 1) with the given
+ * absolute number in the TV show, if the anime is in absolute numbering.
+ */
+export function fromAbsoluteEpisode(
+    mapping: AnimeMappingDto,
+    absoluteEpisode: number,
+): number | undefined {
+    const episode = absoluteEpisode - mapping.episodeOffset;
+
+    return mapping.absoluteEpisodes &&
+        episode >= 1 &&
+        !mapping.excludedEpisodes.includes(episode)
+        ? episode
+        : undefined;
 }
 
 /**

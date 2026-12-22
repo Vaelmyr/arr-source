@@ -372,7 +372,8 @@ export class StreamingCommunityProvider extends BaseProvider {
             return this.searchMovie(item);
         }
 
-        if (item.type !== 'tv') {
+        // Absolute anime episodes (Sonarr): the site numbers by season.
+        if (item.type !== 'tv' || request.absoluteEpisodeNumber !== undefined) {
             return [];
         }
 

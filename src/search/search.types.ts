@@ -39,6 +39,13 @@ export class SearchRequestDto extends SearchDbIdentityDto {
     seasonNumber?: number;
     episodeNumber?: number;
 
+    /**
+     * Absolute number of an anime episode, without season: Sonarr searches
+     * the anime by it, at the end of the query (`One Piece 1160`) or as the
+     * whole query with the IDs.
+     */
+    absoluteEpisodeNumber?: number;
+
     /** How the client numbers the seasons and episodes of the anime. */
     episodeNumbering: EpisodeNumbering;
 

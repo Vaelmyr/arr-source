@@ -56,6 +56,11 @@ export class AnimeNumberingDto {
      * them, e.g. S16E657). On TVDB the ranges number them by season.
      */
     absoluteNumbering: boolean;
+    /**
+     * In absolute numbering in the list (`a`), on either database: the
+     * episodes plus the offset are the absolute ones of the TV show.
+     */
+    absoluteEpisodes?: boolean;
     /** Episodes mapped explicitly, before the default season. */
     episodeRanges: AnimeEpisodeRangeDto[];
     /** Episodes that are not in the TV show (recaps and the like). */
@@ -92,5 +97,14 @@ export class AnimeMappingDto extends AnimeNumberingDto {
 /** A season and episode of a TV show. */
 export class ShowEpisodeDto {
     season: number;
+    episode: number;
+}
+
+/**
+ * The episode of a TV show of a release: without season, the absolute
+ * number (as Sonarr reads it, e.g. `E1160`).
+ */
+export class ReleaseEpisodeDto {
+    season?: number;
     episode: number;
 }

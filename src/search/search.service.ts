@@ -155,14 +155,23 @@ export class SearchService {
         episodeNumbering: EpisodeNumbering,
     ): SearchRequestDto {
         const type = this.getMediaType(query);
+        const seasonNumber = this.parseNumber(query.season);
+        const episodeNumber = this.parseNumber(query.ep);
+        const absolute =
+            episodeNumbering === 'tvdb' &&
+            type === SearchMediaType.TV &&
+            seasonNumber === undefined &&
+            episodeNumber === undefined
+                ? this.splitAbsoluteEpisode(query)
+                : undefined;
 
         return {
             type,
 
-            ...this.splitYear(type, query.q ?? query.title),
+            ...(absolute ?? this.splitYear(type, query.q ?? query.title)),
 
-            seasonNumber: this.parseNumber(query.season),
-            episodeNumber: this.parseNumber(query.ep),
+            seasonNumber,
+            episodeNumber,
             episodeNumbering,
 
             tvdbId: this.parseNumber(query.tvdbid),
@@ -252,6 +261,28 @@ export class SearchService {
         }
 
         return { query: match[1], year };
+    }
+
+    /**
+     * Split the absolute episode number from a Sonarr anime search, without
+     * season: the whole query with the IDs (`tvdbid=81797&q=1160`), or the
+     * end of the query by title (`One Piece 1160`, padded as `05`).
+     */
+    private splitAbsoluteEpisode(
+        query: NewznabSearchQueryDto,
+    ): Pick<SearchRequestDto, 'query' | 'absoluteEpisodeNumber'> | undefined {
+        const text = query.q?.trim() ?? '';
+        const hasIds = Boolean(query.tvdbid || query.tmdbid || query.imdbid);
+
+        if (hasIds && /^\d+$/.test(text)) {
+            return { query: undefined, absoluteEpisodeNumber: Number(text) };
+        }
+
+        const match = /^(.*\S)\s+(\d{2,})$/.exec(text);
+
+        return match
+            ? { query: match[1], absoluteEpisodeNumber: Number(match[2]) }
+            : undefined;
     }
 
     private parseNumber(value: string | undefined): number | undefined {

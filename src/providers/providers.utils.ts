@@ -1,22 +1,26 @@
 /**
- * Build the `SxxEyy` tag, `Sxx` when the episode is missing,
- * or `undefined` when the season is missing.
+ * Build the `SxxEyy` tag, `Sxx` when the episode is missing, `Eyy` when
+ * the season is (an absolute anime episode, as Sonarr reads it),
+ * or `undefined` when both are.
  */
 export function buildEpisodeTag(
     seasonNumber?: number,
     episodeNumber?: string | number,
 ): string | undefined {
+    const hasEpisode = episodeNumber !== undefined && episodeNumber !== '';
+
     if (seasonNumber === undefined) {
-        return undefined;
+        // At least 3 digits: Sonarr reads `E89` as S01E89, `E089` as absolute.
+        return hasEpisode
+            ? `E${String(episodeNumber).padStart(3, '0')}`
+            : undefined;
     }
 
     const season = `S${String(seasonNumber).padStart(2, '0')}`;
 
-    if (episodeNumber === undefined || episodeNumber === '') {
-        return season;
-    }
-
-    return `${season}E${String(episodeNumber).padStart(2, '0')}`;
+    return hasEpisode
+        ? `${season}E${String(episodeNumber).padStart(2, '0')}`
+        : season;
 }
 
 /**

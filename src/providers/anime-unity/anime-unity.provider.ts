@@ -17,13 +17,15 @@ import { VixcloudExtractor } from '../../extractors/vixcloud/vixcloud.extractor.
 import { toLanguageCode } from './anime-unity.mapper.js';
 import {
     AnimeMappingService,
+    fromAbsoluteEpisode,
     fromShowEpisode,
     hasShowSeason,
+    toReleaseEpisode,
     toShowEpisode,
 } from '../../metadata/anime-mapping.service.js';
 import {
     AnimeMappingDto,
-    ShowEpisodeDto,
+    ReleaseEpisodeDto,
 } from '../../metadata/anime-mapping.types.js';
 import { AnimeUnityClient } from './anime-unity.client.js';
 import {
@@ -222,7 +224,11 @@ export class AnimeUnityProvider extends BaseProvider {
                     match !== undefined &&
                     (request.seasonNumber === undefined ||
                         match.seasonNumber === undefined ||
-                        match.seasonNumber === request.seasonNumber),
+                        match.seasonNumber === request.seasonNumber) &&
+                    // An absolute number is of the whole TV show: not of a
+                    // later season by its sequel title.
+                    (request.absoluteEpisodeNumber === undefined ||
+                        match.seasonNumber === 1),
             );
 
         this.logger.debug(
@@ -281,41 +287,69 @@ export class AnimeUnityProvider extends BaseProvider {
         }));
 
         this.logger.debug(
-            `Found ${matches.length} anime of TvdbId=${matches[0].media.tvdbId}, TmdbId=${matches[0].media.tmdbId} on AnimeUnity for Season=${seasonNumber}, Episode=${episodeNumber}: ${matches.map((match) => match.anime.title).join(', ')}`,
+            `Found ${matches.length} anime of TvdbId=${matches[0].media.tvdbId}, TmdbId=${matches[0].media.tmdbId} on AnimeUnity for Season=${seasonNumber}, Episode=${episodeNumber}, Absolute=${request.absoluteEpisodeNumber}: ${matches.map((match) => match.anime.title).join(', ')}`,
         );
 
         // The episodes to search, with their numbers in the TV show.
         const episodes: Array<{
             match: AnimeUnityMediaMatch;
             episode: AnimeUnityEpisodeDto;
-            showEpisode: ShowEpisodeDto;
+            showEpisode: ReleaseEpisodeDto;
         }> = [];
 
-        if (seasonNumber !== undefined && episodeNumber !== undefined) {
+        // The episode of an anime with the given number (from 1), if any.
+        const addEpisode = async (
+            match: AnimeUnityMediaMatch,
+            number: number | undefined,
+            showEpisode: ReleaseEpisodeDto | undefined,
+        ) => {
+            if (number === undefined || !showEpisode) {
+                return;
+            }
+
+            for (const episode of await this.getEpisodes(
+                match.anime,
+                number,
+                number,
+            )) {
+                if (
+                    episode.seq_number_start <= number &&
+                    number <= episode.seq_number_end
+                ) {
+                    episodes.push({ match, episode, showEpisode });
+                }
+            }
+        };
+
+        if (request.absoluteEpisodeNumber !== undefined) {
+            // Only the anime in absolute numbering: the seasons of the
+            // others aren't known by their absolute numbers.
+            for (const match of matches) {
+                const number = fromAbsoluteEpisode(
+                    match.mapping!,
+                    request.absoluteEpisodeNumber,
+                );
+
+                await addEpisode(
+                    match,
+                    number,
+                    number === undefined
+                        ? undefined
+                        : toReleaseEpisode(match.mapping!, number),
+                );
+            }
+        } else if (seasonNumber !== undefined && episodeNumber !== undefined) {
             const showEpisode = {
                 season: seasonNumber,
                 episode: episodeNumber,
             };
 
             for (const match of matches) {
-                const number = fromShowEpisode(match.mapping!, showEpisode);
-
-                if (number === undefined) {
-                    continue;
-                }
-
-                for (const episode of await this.getEpisodes(
-                    match.anime,
-                    number,
-                    number,
-                )) {
-                    if (
-                        episode.seq_number_start <= number &&
-                        number <= episode.seq_number_end
-                    ) {
-                        episodes.push({ match, episode, showEpisode });
-                    }
-                }
+                await addEpisode(
+                    match,
+                    fromShowEpisode(match.mapping!, showEpisode),
+                    showEpisode,
+                );
             }
         } else {
             const selected =
@@ -347,7 +381,7 @@ export class AnimeUnityProvider extends BaseProvider {
                 }
 
                 for (const episode of animeEpisodes) {
-                    const showEpisode = toShowEpisode(
+                    const showEpisode = toReleaseEpisode(
                         match.mapping!,
                         episode.seq_number_start,
                     );
@@ -533,6 +567,7 @@ export class AnimeUnityProvider extends BaseProvider {
             showId === undefined ||
             (mapping.season === undefined &&
                 !mapping.absoluteNumbering &&
+                !mapping.absoluteEpisodes &&
                 mapping.episodeRanges.length === 0)
         ) {
             return undefined;
@@ -733,6 +768,33 @@ export class AnimeUnityProvider extends BaseProvider {
             return [];
         }
 
+        const absoluteEpisode = request.absoluteEpisodeNumber;
+
+        if (absoluteEpisode !== undefined) {
+            // By title: the episodes of the site keep their absolute numbers.
+            const episodes = (
+                await this.getEpisodes(
+                    match.anime,
+                    absoluteEpisode,
+                    absoluteEpisode,
+                )
+            ).filter(
+                (episode) =>
+                    episode.seq_number_start <= absoluteEpisode &&
+                    absoluteEpisode <= episode.seq_number_end,
+            );
+
+            return (
+                await Promise.all(
+                    episodes.map((episode) =>
+                        this.searchEpisode(match, episode, episode.videos, {
+                            episode: absoluteEpisode,
+                        }),
+                    ),
+                )
+            ).flat();
+        }
+
         const episodeNumber = request.episodeNumber;
 
         let episodes: AnimeUnityEpisodeDto[];
@@ -796,6 +858,13 @@ export class AnimeUnityProvider extends BaseProvider {
         from: number,
         to: number,
     ): Promise<AnimeUnityEpisodeDto[]> {
+        // The episodes are numbered from 1 (e.g. not `ep=0`).
+        from = Math.max(1, from);
+
+        if (to < from) {
+            return [];
+        }
+
         const pageStarts: number[] = [];
 
         // Whole pages, to share the cache between the searches.
@@ -898,14 +967,15 @@ export class AnimeUnityProvider extends BaseProvider {
      * language and quality. Errors are logged, so that one episode doesn't
      * fail the whole search.
      *
-     * @param showEpisode The season and episode of a mapped TV show:
-     * otherwise the episode keeps its number, in the season of the match.
+     * @param showEpisode The season and episode of a mapped TV show, or the
+     * absolute episode alone: otherwise the episode keeps its number, in
+     * the season of the match.
      */
     private async searchEpisode(
         match: AnimeUnityMediaMatch,
         episode: Pick<AnimeUnityEpisodeDto, 'id' | 'number'>,
         videos: AnimeUnityVideoDto[],
-        showEpisode?: ShowEpisodeDto,
+        showEpisode?: ReleaseEpisodeDto,
     ): Promise<AnimeUnityReleaseDto[]> {
         const isMovie = match.media.type === 'movie';
 
@@ -940,7 +1010,8 @@ export class AnimeUnityProvider extends BaseProvider {
                 return renditions.map((rendition): AnimeUnityReleaseDto => ({
                     type: isMovie ? 'movie' : 'episode',
 
-                    id: `${match.anime.id}:${episode.id}:${video.language}`,
+                    // By video: an episode can have more in a language.
+                    id: `${match.anime.id}:${episode.id}:${video.id}:${video.language}`,
                     animeId: match.anime.id,
                     animeSlug: match.anime.slug,
                     videoId: video.id,
@@ -952,7 +1023,9 @@ export class AnimeUnityProvider extends BaseProvider {
 
                     seasonNumber: isMovie
                         ? undefined
-                        : (showEpisode?.season ?? match.seasonNumber),
+                        : showEpisode
+                          ? showEpisode.season
+                          : match.seasonNumber,
                     episodeNumber: isMovie
                         ? undefined
                         : showEpisode
@@ -1049,7 +1122,7 @@ export class AnimeUnityProvider extends BaseProvider {
                                 const episode = episodeVideos[0].episode;
                                 const showEpisode =
                                     match.mapping &&
-                                    toShowEpisode(
+                                    toReleaseEpisode(
                                         match.mapping,
                                         episode.seq_number_start,
                                     );
