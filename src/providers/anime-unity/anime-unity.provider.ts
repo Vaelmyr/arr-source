@@ -52,9 +52,10 @@ const SERIES_TYPES = new Set(['tv', 'ona']);
 
 /**
  * A sequel title: the site names the later seasons after the first one,
- * with their number (`Frieren: Beyond Journey's End 2`).
+ * with their number (`Frieren: Beyond Journey's End 2`), at times a part
+ * (`Chitose Is in the Ramune Bottle Part 2`): the part isn't in the title.
  */
-const SEQUEL_TITLE = /^(.*\S)\s+(\d{1,2})$/;
+const SEQUEL_TITLE = /^(.*?\S)\s+(?:(?:Part|Parte|Cour)\s+)?(\d{1,2})$/i;
 
 /**
  * An anime of the site as a media: a TV show season, or a movie.
