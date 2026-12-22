@@ -99,7 +99,10 @@ export class AnimeMappingService {
             this.loading = undefined;
         });
 
-        return this.loading;
+        // An expired index is used while the new one loads, so that the
+        // searches don't wait for the download. It never fails: errors are
+        // logged by `loadIndex`.
+        return this.index ?? this.loading;
     }
 
     private async loadIndex(): Promise<AnimeMappingIndex | undefined> {
