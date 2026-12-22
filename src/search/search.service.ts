@@ -157,9 +157,12 @@ export class SearchService {
         const type = this.getMediaType(query);
         const seasonNumber = this.parseNumber(query.season);
         const episodeNumber = this.parseNumber(query.ep);
+        // Sonarr searches the anime by absolute number with the anime
+        // category alone: a title ending in a number (`Station 19`) is not.
         const absolute =
             episodeNumbering === 'tvdb' &&
             type === SearchMediaType.TV &&
+            this.isAnimeSearch(query.cat) &&
             seasonNumber === undefined &&
             episodeNumber === undefined
                 ? this.splitAbsoluteEpisode(query)
@@ -235,6 +238,21 @@ export class SearchService {
         }
 
         return undefined;
+    }
+
+    /**
+     * Check if a search is of the anime category (5070) alone.
+     */
+    private isAnimeSearch(categoryString: string | undefined): boolean {
+        const categories = (categoryString ?? '')
+            .split(',')
+            .filter((category) => category.trim() !== '')
+            .map(Number);
+
+        return (
+            categories.length > 0 &&
+            categories.every((category) => category === 5070)
+        );
     }
 
     /**

@@ -596,12 +596,29 @@ export class AnimeUnityProvider extends BaseProvider {
                 Math.max(1, this.getEpisodesCount(match.anime)),
             );
 
+            if (last) {
+                return {
+                    match,
+                    // The specials last.
+                    season: last.season === 0 ? -2 : last.season,
+                    episode: last.episode,
+                };
+            }
+
+            // An unmapped last episode is one past the lists (e.g. the
+            // latest of One Piece), not an older one: the latest of the
+            // last season of its ranges.
             return {
                 match,
-                // The specials last: an unmapped last episode is one past
-                // the lists (e.g. the latest of One Piece), not an older one.
-                season: last?.season === 0 ? -2 : (last?.season ?? -1),
-                episode: last?.episode ?? -1,
+                season: Math.max(
+                    -1,
+                    ...match
+                        .mapping!.episodeRanges.filter(
+                            (range) => range.season > 0,
+                        )
+                        .map((range) => range.season),
+                ),
+                episode: Number.MAX_SAFE_INTEGER,
             };
         });
 
@@ -1170,22 +1187,30 @@ export class AnimeUnityProvider extends BaseProvider {
         // The sequel title only if the TV show has that season: `Kaiju
         // No. 8` is the first season, not `Kaiju No.` season 8.
         const titled =
+            season.seasonNumber !== undefined &&
             season.seasonNumber !== 1 &&
             mapping &&
-            !hasShowSeason(mapping, season.seasonNumber!)
+            !hasShowSeason(mapping, season.seasonNumber)
                 ? this.getMediaCandidates(anime)[0]
                 : season;
 
-        return mapped
-            ? {
-                  anime,
-                  mapping,
-                  media: {
-                      ...titled.media,
-                      tvdbId: mapped.media.tvdbId,
-                      tmdbId: mapped.media.tmdbId,
-                  },
-              }
+        if (mapped) {
+            return {
+                anime,
+                mapping,
+                media: {
+                    ...titled.media,
+                    tvdbId: mapped.media.tvdbId,
+                    tmdbId: mapped.media.tmdbId,
+                },
+            };
+        }
+
+        // Without the IDs of the TV show, its seasons still tell a sequel
+        // title, when the mapping has them.
+        return mapping &&
+            (mapping.season !== undefined || mapping.episodeRanges.length > 0)
+            ? titled
             : season;
     }
 

@@ -130,8 +130,11 @@ export class AnimeMappingService {
             ...ids,
             ...(numberings[numbering] ??
                 // The seasons of the other database, which usually match:
-                // not its absolute numbering, whose seasons don't.
-                (other?.absoluteNumbering ? undefined : other) ?? {
+                // not its absolute numbering, whose seasons don't, nor its
+                // absolute episodes (`E1160`), only for Sonarr on TVDB.
+                (other && !other.absoluteNumbering
+                    ? { ...other, absoluteEpisodes: false }
+                    : undefined) ?? {
                     numberedBy: numbering,
                     episodeOffset: 0,
                     absoluteNumbering: false,
