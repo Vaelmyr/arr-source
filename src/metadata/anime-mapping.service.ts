@@ -106,7 +106,7 @@ export class AnimeMappingService {
         try {
             // Persisted, so that a restart doesn't download the lists again.
             const mappings = await this.cache.get(
-                'anime-mapping:list',
+                'anime-mapping:list:v2',
                 this.ttlSeconds,
                 () => this.downloadMappings(),
             );
@@ -181,6 +181,7 @@ export class AnimeMappingService {
                     : entry.season?.tvdb,
                 tvdbEpisodeOffset: episodeMapping?.tvdbEpisodeOffset ?? 0,
                 episodeRanges: episodeMapping?.episodeRanges ?? [],
+                excludedEpisodes: episodeMapping?.excludedEpisodes ?? [],
 
                 tmdbTvId: entry.themoviedb_id?.tv,
             });
@@ -214,7 +215,11 @@ export class AnimeMappingService {
         number,
         Pick<
             AnimeMappingDto,
-            'tvdbId' | 'tvdbSeason' | 'tvdbEpisodeOffset' | 'episodeRanges'
+            | 'tvdbId'
+            | 'tvdbSeason'
+            | 'tvdbEpisodeOffset'
+            | 'episodeRanges'
+            | 'excludedEpisodes'
         >
     > {
         const $ = cheerio.load(xml, { xml: true });
@@ -222,7 +227,11 @@ export class AnimeMappingService {
             number,
             Pick<
                 AnimeMappingDto,
-                'tvdbId' | 'tvdbSeason' | 'tvdbEpisodeOffset' | 'episodeRanges'
+                | 'tvdbId'
+                | 'tvdbSeason'
+                | 'tvdbEpisodeOffset'
+                | 'episodeRanges'
+                | 'excludedEpisodes'
             >
         >();
 
@@ -234,7 +243,10 @@ export class AnimeMappingService {
                 return;
             }
 
+            // The single episodes go first: they override the ranges.
+            const singleEpisodes: AnimeEpisodeRangeDto[] = [];
             const episodeRanges: AnimeEpisodeRangeDto[] = [];
+            const excludedEpisodes: number[] = [];
 
             // Only the regular episodes (AniDB season 1), not the specials.
             anime.find('mapping[anidbseason="1"]').each((_, mappingElement) => {
@@ -264,12 +276,14 @@ export class AnimeMappingService {
                     .text()
                     .matchAll(/;(\d+)-(\d+)/g)) {
                     if (Number(tvdb) > 0) {
-                        episodeRanges.push({
+                        singleEpisodes.push({
                             tvdbSeason,
                             start: Number(anidb),
                             end: Number(anidb),
                             offset: Number(tvdb) - Number(anidb),
                         });
+                    } else {
+                        excludedEpisodes.push(Number(anidb));
                     }
                 }
             });
@@ -280,7 +294,8 @@ export class AnimeMappingService {
                 tvdbSeason: this.parseInteger(anime.attr('defaulttvdbseason')),
                 tvdbEpisodeOffset:
                     this.parseInteger(anime.attr('episodeoffset')) ?? 0,
-                episodeRanges,
+                episodeRanges: [...singleEpisodes, ...episodeRanges],
+                excludedEpisodes,
             });
         });
 
@@ -304,6 +319,10 @@ export function toTvdbEpisode(
     mapping: AnimeMappingDto,
     episode: number,
 ): TvdbEpisodeDto | undefined {
+    if (mapping.excludedEpisodes.includes(episode)) {
+        return undefined;
+    }
+
     const range = mapping.episodeRanges.find(
         (range) => range.start <= episode && episode <= range.end,
     );

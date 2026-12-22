@@ -45,6 +45,8 @@ export class AnimeMappingDto {
     tvdbEpisodeOffset: number;
     /** Episodes mapped explicitly, before the default season. */
     episodeRanges: AnimeEpisodeRangeDto[];
+    /** Episodes that are not on TVDB (recaps and the like). */
+    excludedEpisodes: number[];
 
     tmdbTvId?: number;
 }
